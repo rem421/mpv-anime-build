@@ -64,14 +64,24 @@ local function get_processing_context()
 end
 
 -- [v2.2] ADVANCED SHADER DETECTION (Updated for Fidelity restoration chains)
-local function get_active_shader()
+local function get_trt_extras(vf)
+    local extras = ""
+    if vf:find("temporalfix%-s1") then extras = extras .. " + TF S1"
+    elseif vf:find("temporalfix%-s2") then extras = extras .. " + TF S2"
+    elseif vf:find("temporalfix%-s3") then extras = extras .. " + TF S3" end
+    if vf:find("rife%-60fps") then extras = extras .. " + RIFE 60fps"
+    elseif vf:find("rife%-2x") then extras = extras .. " + RIFE 2x" end
+    return extras
+end
+
+local function get_active_shader_base()
     local vf = mp.get_property("vf") or ""
-    if vf:find("trt%-upscale") or vf:find("mpv%-trt%-vpy") then
+    if vf:find("trt%-upscale") then
         if vf:find("animejanai%-hd%-perf") then return "TensorRT (AnimeJaNai HD V3.1 Perf)" end
         if vf:find("animejanai%-hd%-bal") then return "TensorRT (AnimeJaNai HD V3.1 Bal)" end
         if vf:find("animejanai%-sd%-compact") then return "TensorRT (AnimeJaNai SD Compact)" end
-        if vf:find("anisd%-span") then return "TensorRT (AniSD SPAN)" end
         if vf:find("anisd%-span%-detail") then return "TensorRT (AniSD SPAN Detail)" end
+        if vf:find("anisd%-span") then return "TensorRT (AniSD SPAN)" end
         if vf:find("artcnn%-r8f64") then return "TensorRT (ArtCNN R8F64)" end
         return "TensorRT (VapourSynth)"
     end
@@ -138,6 +148,11 @@ local function get_active_shader()
 
     if shader_has(shaders, "adaptive-sharpen") then return "Adaptive Sharpen (Only)" end
     return "Custom Shaders"
+end
+
+local function get_active_shader()
+    local vf = mp.get_property("vf") or ""
+    return get_active_shader_base() .. get_trt_extras(vf)
 end
 
 local function get_audio_status()

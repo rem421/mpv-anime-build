@@ -1055,12 +1055,39 @@ function create_default_menu_items()
                     muted = not trt_allowed,
                     hint = trt_hint,
                     items = {
-                        { title = 'AnimeJaNai HD V3.1 SPANF3 (Perf)', hint = 'Alt+1 • 1080p→4K', value = 'script-message trt-upscale-select animejanai-hd-perf', active = (anime_cache["trt_preset"] == "animejanai-hd-perf") },
-                        { title = 'AnimeJaNai HD V3.1 SPANF3 (Bal)',  hint = 'Alt+2 • 720p/1080p', value = 'script-message trt-upscale-select animejanai-hd-bal', active = (anime_cache["trt_preset"] == "animejanai-hd-bal") },
-                        { title = 'AnimeJaNai SD Compact',            hint = 'Alt+3 • 480p fast', value = 'script-message trt-upscale-select animejanai-sd-compact', active = (anime_cache["trt_preset"] == "animejanai-sd-compact") },
-                        { title = 'AniSD SPAN (Anti-Compression)',    hint = 'Alt+4 • 480p bal', value = 'script-message trt-upscale-select anisd-span', active = (anime_cache["trt_preset"] == "anisd-span") },
-                        { title = 'AniSD SPAN (Clean / Detail)',      hint = 'Alt+5 • 480p sharp', value = 'script-message trt-upscale-select anisd-span-detail', active = (anime_cache["trt_preset"] == "anisd-span-detail") },
-                        { title = 'ArtCNN R8F64 (ResNet Luma)',       hint = 'Alt+6 • 2x faithful', value = 'script-message trt-upscale-select artcnn-r8f64', active = (anime_cache["trt_preset"] == "artcnn-r8f64") },
+                        { title = 'AnimeJaNai HD V3.1 SPANF3 (Perf)', hint = 'Alt+1 • 1080p 47fps',        value = 'script-message trt-upscale-select animejanai-hd-perf',    active = (anime_cache["trt_preset"] == "animejanai-hd-perf") },
+                        { title = 'AnimeJaNai HD V3.1 SPANF3 (Bal)',  hint = 'Alt+2 • 1080p 29fps',        value = 'script-message trt-upscale-select animejanai-hd-bal',     active = (anime_cache["trt_preset"] == "animejanai-hd-bal") },
+                        { title = 'AnimeJaNai SD Compact',            hint = 'Alt+3 • SD 47fps',           value = 'script-message trt-upscale-select animejanai-sd-compact', active = (anime_cache["trt_preset"] == "animejanai-sd-compact") },
+                        { title = 'AniSD SPAN (Anti-Compression)',    hint = 'Alt+4 • SD 52fps',           value = 'script-message trt-upscale-select anisd-span',            active = (anime_cache["trt_preset"] == "anisd-span") },
+                        { title = 'AniSD SPAN (Clean / Detail)',      hint = 'Alt+5 • SD 52fps',           value = 'script-message trt-upscale-select anisd-span-detail',     active = (anime_cache["trt_preset"] == "anisd-span-detail") },
+                        { title = 'ArtCNN R8F64 (ResNet Luma)',       hint = 'Alt+6 • SD 41fps (SD only)', value = 'script-message trt-upscale-select artcnn-r8f64',          active = (anime_cache["trt_preset"] == "artcnn-r8f64") },
+                    }
+                },
+
+                -- 2c. TemporalFix (Independent Anti-Shimmer Toggle)
+                {
+                    title = 'TemporalFix (Anti-Shimmer)',
+                    icon = 'blur_on',
+                    muted = not trt_available,
+                    hint = (not trt_available) and 'Runtime Unavailable' or (anime_cache["trt_tf_label"] or 'OFF'),
+                    items = {
+                        { title = 'OFF',         hint = 'Alt+7 cycles',      value = 'script-message set-trt-temporalfix off', active = ((anime_cache["trt_tf_mode"] or "off") == "off") },
+                        { title = 'S1 (Light)',  hint = 'SD 82fps • Subtle', value = 'script-message set-trt-temporalfix s1',  active = (anime_cache["trt_tf_mode"] == "s1") },
+                        { title = 'S2 (Medium)', hint = 'SD 82fps • Bal.',   value = 'script-message set-trt-temporalfix s2',  active = (anime_cache["trt_tf_mode"] == "s2") },
+                        { title = 'S3 (Strong)', hint = 'SD 82fps • Heavy',  value = 'script-message set-trt-temporalfix s3',  active = (anime_cache["trt_tf_mode"] == "s3") },
+                    }
+                },
+
+                -- 2d. RIFE v4.26 (Independent AI Frame Interpolation Toggle)
+                {
+                    title = 'RIFE v4.26 (AI Interpolation)',
+                    icon = 'speed',
+                    muted = not trt_available,
+                    hint = (not trt_available) and 'Runtime Unavailable' or (anime_cache["trt_rife_label"] or 'OFF'),
+                    items = {
+                        { title = 'OFF',          hint = 'Alt+8 cycles',          value = 'script-message set-trt-rife off',   active = ((anime_cache["trt_rife_mode"] or "off") == "off") },
+                        { title = '2x (48 fps)',  hint = 'SD 141inf/s • 1080p OK', value = 'script-message set-trt-rife 2x',    active = (anime_cache["trt_rife_mode"] == "2x") },
+                        { title = '60 fps (5/2)', hint = 'SD/720p • Smooth',      value = 'script-message set-trt-rife 60fps', active = (anime_cache["trt_rife_mode"] == "60fps") },
                     }
                 },
 

@@ -166,18 +166,35 @@ local TRT_AVAILABLE = (TRT_VPY_DIR ~= nil and TRT_VPY_DIR ~= "")
 local TRT_CACHE_ROOT = os.getenv("XDG_CACHE_HOME") or ((os.getenv("HOME") or "") .. "/.cache")
 local TRT_ENGINE_DIR = TRT_CACHE_ROOT .. "/mpv-trt/engines"
 local TRT_FILTER_LABEL = "trt-upscale"
+local TRT_TF_LABEL = "trt-temporalfix"
+local TRT_RIFE_LABEL = "trt-rife"
 
 local TRT_PRESETS = {
-    { id = "animejanai-hd-perf",    key = "Alt+1", title = "AnimeJaNai HD V3.1 SPANF3 (Perf)", short = "AnimeJaNai HD V3.1 Perf", hint = "1080p→4K fast",     onnx = "animejanai-hd-v3.1-perf-spanf3.onnx" },
-    { id = "animejanai-hd-bal",     key = "Alt+2", title = "AnimeJaNai HD V3.1 SPANF3 (Bal)",  short = "AnimeJaNai HD V3.1 Bal",  hint = "720p/1080p HQ",     onnx = "animejanai-hd-v3.1-bal-spanf3.onnx" },
-    { id = "animejanai-sd-compact", key = "Alt+3", title = "AnimeJaNai SD Compact",            short = "AnimeJaNai SD Compact",   hint = "480p fast",         onnx = "animejanai-sd-compact.onnx" },
-    { id = "anisd-span",            key = "Alt+4", title = "AniSD SPAN (Anti-Compression)",    short = "AniSD SPAN",              hint = "480p balanced",     onnx = "anisd-span-fp16.onnx" },
-    { id = "anisd-span-detail",     key = "Alt+5", title = "AniSD SPAN (Clean / Detail)",      short = "AniSD SPAN Detail",       hint = "480p sharp lines",  onnx = "anisd-span-detail-fp16.onnx" },
-    { id = "artcnn-r8f64",          key = "Alt+6", title = "ArtCNN R8F64 (ResNet Luma)",       short = "ArtCNN R8F64",            hint = "2x ultra-faithful", onnx = "artcnn-r8f64-fp16.onnx" },
+    { id = "animejanai-hd-perf",    key = "Alt+1", title = "AnimeJaNai HD V3.1 SPANF3 (Perf)", short = "AnimeJaNai HD V3.1 Perf", hint = "1080p 47fps",        onnx = "animejanai-hd-v3.1-perf-spanf3.onnx" },
+    { id = "animejanai-hd-bal",     key = "Alt+2", title = "AnimeJaNai HD V3.1 SPANF3 (Bal)",  short = "AnimeJaNai HD V3.1 Bal",  hint = "1080p 29fps",        onnx = "animejanai-hd-v3.1-bal-spanf3.onnx" },
+    { id = "animejanai-sd-compact", key = "Alt+3", title = "AnimeJaNai SD Compact",            short = "AnimeJaNai SD Compact",   hint = "SD 47fps",           onnx = "animejanai-sd-compact.onnx" },
+    { id = "anisd-span",            key = "Alt+4", title = "AniSD SPAN (Anti-Compression)",    short = "AniSD SPAN",              hint = "SD 52fps",           onnx = "anisd-span-fp16.onnx" },
+    { id = "anisd-span-detail",     key = "Alt+5", title = "AniSD SPAN (Clean / Detail)",      short = "AniSD SPAN Detail",       hint = "SD 52fps",           onnx = "anisd-span-detail-fp16.onnx" },
+    { id = "artcnn-r8f64",          key = "Alt+6", title = "ArtCNN R8F64 (ResNet Luma)",       short = "ArtCNN R8F64",            hint = "SD 41fps (SD only)", onnx = "artcnn-r8f64-fp16.onnx" },
+}
+
+local TRT_TF_PRESETS = {
+    off = { label = "OFF",          next = "s1"  },
+    s1  = { label = "S1 (Light)",   next = "s2",  onnx = "temporalfix-s1.onnx" },
+    s2  = { label = "S2 (Medium)",  next = "s3",  onnx = "temporalfix-s2.onnx" },
+    s3  = { label = "S3 (Strong)",  next = "off", onnx = "temporalfix-s3.onnx" },
+}
+
+local TRT_RIFE_PRESETS = {
+    off     = { label = "OFF",         next = "2x"    },
+    ["2x"]  = { label = "2x (48 fps)", next = "60fps", onnx = "rife-v4.26-fp16.onnx" },
+    ["60fps"] = { label = "60 fps",    next = "off",   onnx = "rife-v4.26-fp16.onnx" },
 }
 
 local trt_active_preset = nil
 local trt_last_preset = nil
+local trt_tf_mode = "off"
+local trt_rife_mode = "off"
 local trt_saved_hwdec = nil
 local trt_internal_shader_clear = false
 local activate_trt_preset
@@ -199,12 +216,17 @@ local function trt_default_preset_for_res(res)
     return "animejanai-hd-perf"
 end
 
-local function trt_has_cached_engine(onnx_name)
+local function trt_any_active()
+    return (trt_active_preset ~= nil) or (trt_tf_mode ~= "off") or (trt_rife_mode ~= "off")
+end
+
+local function trt_has_cached_engine(onnx_name, pad_mod)
     local files = utils.readdir(TRT_ENGINE_DIR, "files")
     if not files then return false end
+    local mod = pad_mod or 4
     local w = mp.get_property_number("video-params/w")
     local h = mp.get_property_number("video-params/h")
-    local shape_tag = (w and h) and string.format("%dx%d", w + ((4 - (w % 4)) % 4), h + ((4 - (h % 4)) % 4)) or nil
+    local shape_tag = (w and h) and string.format("%dx%d", w + ((mod - (w % mod)) % mod), h + ((mod - (h % mod)) % mod)) or nil
     for _, f in ipairs(files) do
         if f:find(onnx_name, 1, true) and f:sub(-7) == ".engine" then
             if not shape_tag or f:find(shape_tag, 1, true) then
@@ -215,13 +237,41 @@ local function trt_has_cached_engine(onnx_name)
     return false
 end
 
-local function trt_disable_filter_only()
+local function trt_rebuild_vf_chain()
+    mp.commandv("no-osd", "vf", "remove", "@" .. TRT_TF_LABEL)
     mp.commandv("no-osd", "vf", "remove", "@" .. TRT_FILTER_LABEL)
-    if trt_saved_hwdec ~= nil then
-        mp.set_property("hwdec", trt_saved_hwdec)
-        trt_saved_hwdec = nil
+    mp.commandv("no-osd", "vf", "remove", "@" .. TRT_RIFE_LABEL)
+
+    if trt_any_active() then
+        if trt_saved_hwdec == nil then
+            trt_saved_hwdec = mp.get_property("hwdec") or "auto"
+        end
+        mp.set_property("hwdec", "auto-copy")
+
+        -- Order: TemporalFix (native res, 12ms @ SD) -> 2x TensorRT Upscale (24fps) -> RIFE v4.26
+        if trt_tf_mode ~= "off" then
+            local tf_vpy = TRT_VPY_DIR .. "/temporalfix-" .. trt_tf_mode .. ".vpy"
+            mp.commandv("no-osd", "vf", "add", string.format("@%s:vapoursynth=file=%s:buffered-frames=8:concurrent-frames=2", TRT_TF_LABEL, tf_vpy))
+        end
+        if trt_active_preset ~= nil then
+            local up_vpy = TRT_VPY_DIR .. "/" .. trt_active_preset .. ".vpy"
+            mp.commandv("no-osd", "vf", "add", string.format("@%s:vapoursynth=file=%s:buffered-frames=4:concurrent-frames=2", TRT_FILTER_LABEL, up_vpy))
+        end
+        if trt_rife_mode ~= "off" then
+            local rife_vpy = TRT_VPY_DIR .. "/rife-" .. trt_rife_mode .. ".vpy"
+            mp.commandv("no-osd", "vf", "add", string.format("@%s:vapoursynth=file=%s:buffered-frames=6:concurrent-frames=2", TRT_RIFE_LABEL, rife_vpy))
+        end
+    else
+        if trt_saved_hwdec ~= nil then
+            mp.set_property("hwdec", trt_saved_hwdec)
+            trt_saved_hwdec = nil
+        end
     end
+end
+
+local function trt_disable_filter_only()
     trt_active_preset = nil
+    trt_rebuild_vf_chain()
 end
 
 -------------------------------------------------
@@ -341,6 +391,10 @@ local function sync_state()
         trt_allowed = (TRT_AVAILABLE and is_anime_active and trt_active),
         trt_preset = trt_active_preset or "",
         trt_preset_short = (trt_active_preset and trt_find_preset(trt_active_preset) and trt_find_preset(trt_active_preset).short) or "OFF",
+        trt_tf_mode = trt_tf_mode,
+        trt_tf_label = (TRT_TF_PRESETS[trt_tf_mode] or TRT_TF_PRESETS.off).label,
+        trt_rife_mode = trt_rife_mode,
+        trt_rife_label = (TRT_RIFE_PRESETS[trt_rife_mode] or TRT_RIFE_PRESETS.off).label,
         anime_shader_mode = anime_shader_mode,
         anime_shader_mode_label = anime_shader_mode_label,
         
@@ -1237,7 +1291,7 @@ local function get_anime_menu_json()
         (function()
             local trt_items = {}
             for _, p in ipairs(TRT_PRESETS) do
-                local badge = (TRT_AVAILABLE and trt_has_cached_engine(p.onnx)) and " [cached]" or ""
+                local badge = (TRT_AVAILABLE and trt_has_cached_engine(p.onnx, 4)) and " [cached]" or ""
                 table.insert(trt_items, {
                     title = p.title .. badge,
                     hint = p.key .. " • " .. p.hint,
@@ -1254,6 +1308,29 @@ local function get_anime_menu_json()
                 items = trt_items,
             }
         end)(),
+        {
+            title = "TemporalFix (Anti-Shimmer)",
+            icon = 'blur_on',
+            muted = not TRT_AVAILABLE,
+            hint = (not TRT_AVAILABLE) and "Runtime Unavailable" or (TRT_TF_PRESETS[trt_tf_mode] or TRT_TF_PRESETS.off).label,
+            items = {
+                { title = "OFF",         hint = "Alt+7 cycles",      value = "script-message set-trt-temporalfix off", active = (trt_tf_mode == "off") },
+                { title = "S1 (Light)",  hint = "SD 82fps • Subtle", value = "script-message set-trt-temporalfix s1",  active = (trt_tf_mode == "s1") },
+                { title = "S2 (Medium)", hint = "SD 82fps • Bal.",   value = "script-message set-trt-temporalfix s2",  active = (trt_tf_mode == "s2") },
+                { title = "S3 (Strong)", hint = "SD 82fps • Heavy",  value = "script-message set-trt-temporalfix s3",  active = (trt_tf_mode == "s3") },
+            }
+        },
+        {
+            title = "RIFE v4.26 (AI Interpolation)",
+            icon = 'speed',
+            muted = not TRT_AVAILABLE,
+            hint = (not TRT_AVAILABLE) and "Runtime Unavailable" or (TRT_RIFE_PRESETS[trt_rife_mode] or TRT_RIFE_PRESETS.off).label,
+            items = {
+                { title = "OFF",          hint = "Alt+8 cycles",          value = "script-message set-trt-rife off",   active = (trt_rife_mode == "off") },
+                { title = "2x (48 fps)",  hint = "SD 141inf/s • 1080p OK", value = "script-message set-trt-rife 2x",    active = (trt_rife_mode == "2x") },
+                { title = "60 fps (5/2)", hint = "SD/720p • Smooth",      value = "script-message set-trt-rife 60fps", active = (trt_rife_mode == "60fps") },
+            }
+        },
         {
             title = "Fidelity & Restoration",
             icon = 'brush',
@@ -2186,30 +2263,21 @@ activate_trt_preset = function(preset_id)
     local chosen = trt_find_preset(preset_id)
     if not chosen then return end
 
-    if trt_active_preset == nil then
-        trt_saved_hwdec = mp.get_property("hwdec") or "auto"
-    end
-
-    -- VapourSynth requires copy-back hwdec; clear GLSL upscalers while keeping film-grain and uosc-backdrop-blur
-    mp.set_property("hwdec", "auto-copy")
+    -- Clear GLSL upscalers while keeping film-grain and uosc-backdrop-blur
     trt_internal_shader_clear = true
     apply_shader_chain("")
     trt_internal_shader_clear = false
 
-    mp.commandv("no-osd", "vf", "remove", "@" .. TRT_FILTER_LABEL)
-
-    local cached = trt_has_cached_engine(chosen.onnx)
+    local cached = trt_has_cached_engine(chosen.onnx, 4)
     if cached then
         show_temp_osd(C.YELLOW .. "{\\b1}TensorRT:{\\b0} " .. C.CYAN .. chosen.title .. C.WHITE .. " (cached)", 2.5)
     else
         show_temp_osd(C.YELLOW .. "{\\b1}TensorRT:{\\b0} " .. C.CYAN .. chosen.title .. "\\N" .. C.WHITE .. "Building TensorRT engine for this resolution (first time ~10-40s)...", 6)
     end
 
-    local vpy_path = TRT_VPY_DIR .. "/" .. chosen.id .. ".vpy"
-    local filter_spec = string.format("@%s:vapoursynth=file=%s:buffered-frames=4:concurrent-frames=2", TRT_FILTER_LABEL, vpy_path)
-    mp.commandv("no-osd", "vf", "add", filter_spec)
     trt_active_preset = chosen.id
     trt_last_preset = chosen.id
+    trt_rebuild_vf_chain()
     sync_state()
     update_uosc_menu()
 end
@@ -2248,11 +2316,93 @@ mp.register_script_message("trt-upscale-off", function()
     show_temp_osd(C.YELLOW .. "{\\b1}TensorRT:{\\b0} " .. C.WHITE .. "OFF (Restored GLSL)", 2)
 end)
 
+mp.register_script_message("set-trt-temporalfix", function(mode)
+    if external_power_active then
+        show_temp_osd(C.RED .. "Locked: " .. C.WHITE .. "Power Saving Mode Active", 2)
+        return
+    end
+    if not TRT_AVAILABLE then
+        show_temp_osd(C.RED .. "TensorRT Unavailable: " .. C.WHITE .. "Run NixOS rebuild (mpv-trt)", 3)
+        return
+    end
+    local cfg = TRT_TF_PRESETS[mode]
+    if not cfg then return end
+
+    trt_tf_mode = mode
+    if mode == "off" then
+        show_temp_osd(C.YELLOW .. "{\\b1}TemporalFix:{\\b0} " .. C.WHITE .. "OFF", 2)
+    else
+        local cached = trt_has_cached_engine(cfg.onnx, 8)
+        if cached then
+            show_temp_osd(C.YELLOW .. "{\\b1}TemporalFix:{\\b0} " .. C.CYAN .. cfg.label .. C.WHITE .. " (cached)", 2.5)
+        else
+            show_temp_osd(C.YELLOW .. "{\\b1}TemporalFix:{\\b0} " .. C.CYAN .. cfg.label .. "\\N" .. C.WHITE .. "Building TensorRT engine for this resolution (first time ~15-40s)...", 6)
+        end
+    end
+    trt_rebuild_vf_chain()
+    sync_state()
+    update_uosc_menu()
+end)
+
+mp.register_script_message("cycle-trt-temporalfix", function()
+    local cur = TRT_TF_PRESETS[trt_tf_mode] or TRT_TF_PRESETS.off
+    mp.commandv("script-message", "set-trt-temporalfix", cur.next)
+end)
+
+mp.register_script_message("set-trt-rife", function(mode)
+    if external_power_active then
+        show_temp_osd(C.RED .. "Locked: " .. C.WHITE .. "Power Saving Mode Active", 2)
+        return
+    end
+    if not TRT_AVAILABLE then
+        show_temp_osd(C.RED .. "TensorRT Unavailable: " .. C.WHITE .. "Run NixOS rebuild (mpv-trt)", 3)
+        return
+    end
+    local cfg = TRT_RIFE_PRESETS[mode]
+    if not cfg then return end
+
+    trt_rife_mode = mode
+    if mode == "off" then
+        show_temp_osd(C.YELLOW .. "{\\b1}RIFE v4.26:{\\b0} " .. C.WHITE .. "OFF", 2)
+    else
+        local cached = trt_has_cached_engine(cfg.onnx, 64)
+        if cached then
+            show_temp_osd(C.YELLOW .. "{\\b1}RIFE v4.26:{\\b0} " .. C.CYAN .. cfg.label .. C.WHITE .. " (cached)", 2.5)
+        else
+            show_temp_osd(C.YELLOW .. "{\\b1}RIFE v4.26:{\\b0} " .. C.CYAN .. cfg.label .. "\\N" .. C.WHITE .. "Building TensorRT engine for this resolution (first time ~15-40s)...", 6)
+        end
+    end
+    trt_rebuild_vf_chain()
+    sync_state()
+    update_uosc_menu()
+end)
+
+mp.register_script_message("cycle-trt-rife", function()
+    local cur = TRT_RIFE_PRESETS[trt_rife_mode] or TRT_RIFE_PRESETS.off
+    mp.commandv("script-message", "set-trt-rife", cur.next)
+end)
+
 mp.register_event("file-loaded", function()
-    if trt_active_preset ~= nil then
+    if trt_any_active() then
         local vf = mp.get_property("vf") or ""
-        if not vf:find(TRT_FILTER_LABEL, 1, true) then
-            trt_disable_filter_only()
+        local changed = false
+        if trt_active_preset ~= nil and not vf:find(TRT_FILTER_LABEL, 1, true) then
+            trt_active_preset = nil
+            changed = true
+        end
+        if trt_tf_mode ~= "off" and not vf:find(TRT_TF_LABEL, 1, true) then
+            trt_tf_mode = "off"
+            changed = true
+        end
+        if trt_rife_mode ~= "off" and not vf:find(TRT_RIFE_LABEL, 1, true) then
+            trt_rife_mode = "off"
+            changed = true
+        end
+        if changed then
+            if not trt_any_active() and trt_saved_hwdec ~= nil then
+                mp.set_property("hwdec", trt_saved_hwdec)
+                trt_saved_hwdec = nil
+            end
             sync_state()
             update_uosc_menu()
         end
