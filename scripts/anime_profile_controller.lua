@@ -180,6 +180,14 @@ local trt_active_preset = nil
 local trt_last_preset = nil
 local trt_saved_hwdec = nil
 local trt_internal_shader_clear = false
+local activate_trt_preset
+
+local function trt_find_preset(preset_id)
+    for _, p in ipairs(TRT_PRESETS) do
+        if p.id == preset_id then return p end
+    end
+    return nil
+end
 
 local function trt_default_preset_for_res(res)
     if trt_last_preset and trt_find_preset(trt_last_preset) then
@@ -189,13 +197,6 @@ local function trt_default_preset_for_res(res)
         return "animejanai-sd-compact"
     end
     return "animejanai-hd-perf"
-end
-
-local function trt_find_preset(preset_id)
-    for _, p in ipairs(TRT_PRESETS) do
-        if p.id == preset_id then return p end
-    end
-    return nil
 end
 
 local function trt_has_cached_engine(onnx_name)
@@ -1566,7 +1567,7 @@ mp.register_script_message("set-anime-shader-mode", function(mode)
             return
         end
         local preset_id = trt_active_preset or trt_default_preset_for_res(res)
-        mp.commandv("script-message", "trt-upscale-set", preset_id)
+        activate_trt_preset(preset_id)
     end
 end)
 
@@ -2165,7 +2166,7 @@ end)
 -------------------------------------------------
 -- TENSORRT AI MESSAGE HANDLERS
 -------------------------------------------------
-local function activate_trt_preset(preset_id)
+activate_trt_preset = function(preset_id)
     if external_power_active then
         show_temp_osd(C.RED .. "Locked: " .. C.WHITE .. "Power Saving Mode Active", 2)
         return
