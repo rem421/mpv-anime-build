@@ -177,8 +177,19 @@ local TRT_PRESETS = {
 }
 
 local trt_active_preset = nil
+local trt_last_preset = nil
 local trt_saved_hwdec = nil
 local trt_internal_shader_clear = false
+
+local function trt_default_preset_for_res(res)
+    if trt_last_preset and trt_find_preset(trt_last_preset) then
+        return trt_last_preset
+    end
+    if res == "SD" then
+        return "animejanai-sd-compact"
+    end
+    return "animejanai-hd-perf"
+end
 
 local function trt_find_preset(preset_id)
     for _, p in ipairs(TRT_PRESETS) do
@@ -253,8 +264,11 @@ local function sync_state()
     local current_fidelity = user_anime_fidelity[res]
 	-- [v2.2 FIX] Determine Logic based strictly on Active Profile Name
     local p = current_profile or ""
-    local fsr_active = (p == "HQ-SD-FSRCNNX") or (p == "HQ-HD-FSRCNNX") or (p == "FHD-Native") or (p == "anime-shaders" and current_fidelity)
-    local nnedi_active = (p == "HQ-SD-Clean") or (p == "HQ-SD-Texture") or (p == "HQ-HD-NNEDI")
+    local trt_active = (trt_active_preset ~= nil)
+    local fsr_active = (not trt_active) and ((p == "HQ-SD-FSRCNNX") or (p == "HQ-HD-FSRCNNX") or (p == "FHD-Native") or (p == "anime-shaders" and current_fidelity))
+    local nnedi_active = (not trt_active) and ((p == "HQ-SD-Clean") or (p == "HQ-SD-Texture") or (p == "HQ-HD-NNEDI"))
+    local anime_shader_mode = trt_active and "tensorrt" or (current_fidelity and "fsrcnnx" or "anime4k")
+    local anime_shader_mode_label = trt_active and "TensorRT AI" or (current_fidelity and "FSRCNNX" or "Anime4K")
     
     -- 2. Define the state table
     local a4k_q, a4k_m = get_current_a4k()
@@ -322,9 +336,12 @@ local function sync_state()
 
         -- TensorRT AI (VapourSynth + vs-mlrt) State
         trt_available = TRT_AVAILABLE,
-        trt_active = (trt_active_preset ~= nil),
+        trt_active = trt_active,
+        trt_allowed = (TRT_AVAILABLE and is_anime_active and trt_active),
         trt_preset = trt_active_preset or "",
         trt_preset_short = (trt_active_preset and trt_find_preset(trt_active_preset) and trt_find_preset(trt_active_preset).short) or "OFF",
+        anime_shader_mode = anime_shader_mode,
+        anime_shader_mode_label = anime_shader_mode_label,
         
 		-- [v2.2] Selection Sync (Tells Main.lua what to checkmark)
         current_res_label = get_resolution_mode(),
@@ -334,8 +351,8 @@ local function sync_state()
         active_fsrcnnx = user_fsrcnnx[is_anime_active and "anime" or "live"][get_resolution_mode()],
         active_nnedi   = user_nnedi[is_anime_active and "anime" or "live"][get_resolution_mode()],
 		
-        -- [LOGIC] Grey out Anime4K if: Not in Anime Mode OR Fidelity is ON
-        anime4k_allowed = (is_anime_active and not current_fidelity), 
+        -- [LOGIC] Grey out Anime4K if: Not in Anime Mode OR Fidelity is ON OR TensorRT is ON
+        anime4k_allowed = (is_anime_active and not current_fidelity and not trt_active), 
         
         audio_upmix = (string.find(mp.get_property("af") or "", "surround") ~= nil),
         -- Detect Night Mode (DynAudNorm)
@@ -618,9 +635,25 @@ end
 -------------------------------------------------
 
 local function apply_shader_chain(chain)
-    -- If user switches back to any GLSL upscaler, cleanly disable active TensorRT filter
-    local has_new_chain = (type(chain) == "table" and #chain > 0) or (type(chain) == "string" and chain ~= "")
-    if not trt_internal_shader_clear and trt_active_preset ~= nil and has_new_chain then
+    -- Only disable TensorRT if applying a real upscaler/filter shader (not UI blur, film grain, or HDR toys)
+    local has_upscaler_shader = false
+    if type(chain) == "table" then
+        for _, s in ipairs(chain) do
+            if s ~= "" and not s:find("uosc%-backdrop%-blur") and not s:find("film%-grain") and not s:find("hdr%-toys") and not s:find("hdr-toys") then
+                has_upscaler_shader = true
+                break
+            end
+        end
+    elseif type(chain) == "string" and chain ~= "" then
+        for s in string.gmatch(chain, "([^;,]+)") do
+            s = s:match("^%s*(.-)%s*$")
+            if s and s ~= "" and not s:find("uosc%-backdrop%-blur") and not s:find("film%-grain") and not s:find("hdr%-toys") and not s:find("hdr-toys") then
+                has_upscaler_shader = true
+                break
+            end
+        end
+    end
+    if not trt_internal_shader_clear and trt_active_preset ~= nil and has_upscaler_shader then
         trt_disable_filter_only()
     end
 
@@ -1069,16 +1102,25 @@ local function get_anime_menu_json()
     
     -- [v2.2 FIX] Menu Visual State based strictly on Profile Name
     local p = current_profile or ""
-    local fsr_active = (p == "HQ-SD-FSRCNNX") or (p == "HQ-HD-FSRCNNX") or (p == "FHD-Native") or (p == "anime-shaders" and current_fidelity)
-    local nnedi_active = (p == "HQ-SD-Clean") or (p == "HQ-SD-Texture") or (p == "HQ-HD-NNEDI")
+    local is_anime_ctx = (current_profile == "anime-shaders")
+    local s_trt_active = (trt_active_preset ~= nil)
+    local fsr_active = (not s_trt_active) and ((p == "HQ-SD-FSRCNNX") or (p == "HQ-HD-FSRCNNX") or (p == "FHD-Native") or (p == "anime-shaders" and current_fidelity))
+    local nnedi_active = (not s_trt_active) and ((p == "HQ-SD-Clean") or (p == "HQ-SD-Texture") or (p == "HQ-HD-NNEDI"))
 
     -- Logic for SD Mode Lock (Locked if we are in SD but FSRCNNX is running)
     local s_sd_locked = (res == "SD" and fsr_active)
 
     local a4k_q, a4k_m = get_current_a4k()
     local s_a4k_hq = (a4k_q == "hq")
-    local s_fidelity = current_fidelity
-    local s_anime4k_allowed = (current_profile == "anime-shaders" and not current_fidelity)
+    local s_fidelity = (current_fidelity and not s_trt_active)
+    local s_shader_mode = s_trt_active and "tensorrt" or (current_fidelity and "fsrcnnx" or "anime4k")
+    local s_shader_mode_label = s_trt_active and "TensorRT AI" or (current_fidelity and "FSRCNNX" or "Anime4K")
+    local s_anime4k_allowed = (is_anime_ctx and not current_fidelity and not s_trt_active)
+    local s_trt_allowed = (TRT_AVAILABLE and is_anime_ctx and s_trt_active)
+    local s_a4k_lock_hint = (not is_anime_ctx) and "Locked (Non-Anime)" or (s_trt_active and "Disabled (TensorRT ON)" or "Disabled (Fidelity ON)")
+    local s_trt_lock_hint = (not TRT_AVAILABLE) and "Runtime Unavailable"
+        or ((not is_anime_ctx) and "Locked (Non-Anime)"
+        or (current_fidelity and "Disabled (Fidelity ON)" or "Disabled (Anime4K ON)"))
     
     -- Dynamic Labels for Ultra Mode Descriptions
     local is_ultra = (a4k_q == "ultra")
@@ -1150,12 +1192,22 @@ local function get_anime_menu_json()
             }
         },
 
-        { title = "Anime Shaders Fidelity: " .. (s_fidelity and "FSRCNNX" or "Anime4K"), value = "script-message toggle-anime-fidelity", active = s_fidelity },
+        {
+            title = "Anime Shaders Mode: " .. s_shader_mode_label,
+            icon = 'auto_fix_high',
+            muted = not is_anime_ctx,
+            hint = not is_anime_ctx and "Locked (Non-Anime)" or "",
+            items = {
+                { title = "Anime4K / ArtCNN (GLSL)",   hint = "Fast / HQ / ArtCNN", value = "script-message set-anime-shader-mode anime4k",  active = (s_shader_mode == "anime4k") },
+                { title = "FSRCNNX (Fidelity)",        hint = "LineArt / Mild",     value = "script-message set-anime-shader-mode fsrcnnx",  active = (s_shader_mode == "fsrcnnx") },
+                { title = "TensorRT AI (VapourSynth)", hint = (not TRT_AVAILABLE) and "Runtime Unavailable" or "CUDA / FP16", value = "script-message set-anime-shader-mode tensorrt", active = (s_shader_mode == "tensorrt"), muted = not TRT_AVAILABLE },
+            }
+        },
         {
             title = "Anime4K Quality",
             icon = "high_quality",
             muted = not s_anime4k_allowed,
-            hint = not s_anime4k_allowed and "Disabled (Fidelity ON)" or a4k_q:upper(),
+            hint = not s_anime4k_allowed and s_a4k_lock_hint or a4k_q:upper(),
             items = {
                 { title = "Fast (Performance)", active = (a4k_q == "fast"), value = "script-message set-anime4k-quality fast" },
                 { title = "HQ (High Quality)", active = (a4k_q == "hq"), value = "script-message set-anime4k-quality hq" },
@@ -1167,7 +1219,7 @@ local function get_anime_menu_json()
             title = "Anime4K Profiles",
             icon = 'palette',
             muted = not s_anime4k_allowed,
-            hint = not s_anime4k_allowed and "Disabled (Fidelity ON)" or "",
+            hint = not s_anime4k_allowed and s_a4k_lock_hint or "",
             items = {
                 { title = "Mode Ani4Kv2 (ArtCNN)", value = "script-message anime4k-mode Ani4Kv2", active = s_m_ani4kv2 },
                 { title = "Mode AniSD (ArtCNN)", value = "script-message anime4k-mode AniSD", active = s_m_anisd },
@@ -1182,20 +1234,13 @@ local function get_anime_menu_json()
             }
         },
         (function()
-            local trt_items = {
-                {
-                    title = "OFF (Powrót do GLSL)",
-                    hint = "Alt+0",
-                    value = "script-message trt-upscale-off",
-                    active = (trt_active_preset == nil),
-                },
-            }
+            local trt_items = {}
             for _, p in ipairs(TRT_PRESETS) do
                 local badge = (TRT_AVAILABLE and trt_has_cached_engine(p.onnx)) and " [cached]" or ""
                 table.insert(trt_items, {
                     title = p.title .. badge,
                     hint = p.key .. " • " .. p.hint,
-                    value = "script-message trt-upscale-set " .. p.id,
+                    value = "script-message trt-upscale-select " .. p.id,
                     active = (trt_active_preset == p.id),
                 })
             end
@@ -1203,8 +1248,8 @@ local function get_anime_menu_json()
             return {
                 title = "TensorRT AI (VapourSynth)",
                 icon = 'memory',
-                muted = not TRT_AVAILABLE,
-                hint = (not TRT_AVAILABLE) and "Runtime unavailable" or (active_p and active_p.short or "OFF"),
+                muted = not s_trt_allowed,
+                hint = (not s_trt_allowed) and s_trt_lock_hint or (active_p and active_p.short or "OFF"),
                 items = trt_items,
             }
         end)(),
@@ -1245,32 +1290,38 @@ local function get_anime_menu_json()
                     title = "Adaptive Sharpen: " .. (sharpen_enabled and "ON" or "OFF"), 
                     value = "script-message toggle-adaptive-sharpen", 
                     active = sharpen_enabled,
-                    muted = not shaders_master_switch,
-                    hint = not shaders_master_switch and "Locked (Master OFF)" or ""
+                    muted = (not shaders_master_switch) or s_trt_active,
+                    hint = (not shaders_master_switch) and "Locked (Master OFF)" or (s_trt_active and "Disabled (TensorRT ON)" or "")
                 },
 
                 {
                     title = "Anime Line Thinner", -- [v4.5] Anime Line Thinner Toggle
                     value = "script-message toggle-line-thinner",
                     active = line_thinner_enabled,
-                    -- Locks visually if not in Anime Mode or Fidelity Mode
-                    muted = not (is_anime_context and user_anime_fidelity[get_resolution_mode()])
+                    -- Locks visually if not in Anime Mode or Fidelity Mode (or if TensorRT is active)
+                    muted = not (is_anime_ctx and s_fidelity),
+                    hint = s_trt_active and "Disabled (TensorRT ON)" or ""
                 },
 
                 {
                     title = "Slim Shader Chain (Cool GPU): " .. (slim_shaders_enabled and "ON" or "OFF"),
                     value = "script-message toggle-slim-shaders",
                     active = slim_shaders_enabled,
-                    muted = not shaders_master_switch,
-                    hint = not shaders_master_switch and "Locked (Master OFF)" or "Skips Krig/SSim"
+                    muted = (not shaders_master_switch) or s_trt_active,
+                    hint = (not shaders_master_switch) and "Locked (Master OFF)" or (s_trt_active and "Disabled (TensorRT ON)" or "Skips Krig/SSim")
                 },
 
                 {
                     title = "Film Grain: " .. ((FILM_GRAIN_PRESETS[film_grain_mode] or FILM_GRAIN_PRESETS.off).label),
-                    value = "script-message cycle-film-grain",
-                    active = (film_grain_mode ~= "off"),
+                    icon = "grain",
                     muted = not shaders_master_switch,
-                    hint = not shaders_master_switch and "Locked (Master OFF)" or "Post-Upscale"
+                    hint = not shaders_master_switch and "Locked (Master OFF)" or "Post-Upscale",
+                    items = {
+                        { title = "OFF",    value = "script-message set-film-grain off",    active = (film_grain_mode == "off") },
+                        { title = "Subtle", value = "script-message set-film-grain subtle", active = (film_grain_mode == "subtle") },
+                        { title = "Medium", value = "script-message set-film-grain medium", active = (film_grain_mode == "medium") },
+                        { title = "Strong", value = "script-message set-film-grain strong", active = (film_grain_mode == "strong") },
+                    }
                 },
 
                 {
@@ -1464,9 +1515,13 @@ mp.register_script_message("toggle-anime-fidelity", function()
         return
     end
     
-    -- Toggle specifically for current resolution tier
     local res = get_resolution_mode()
-    user_anime_fidelity[res] = not user_anime_fidelity[res]
+    if trt_active_preset ~= nil then
+        trt_disable_filter_only()
+        user_anime_fidelity[res] = false
+    else
+        user_anime_fidelity[res] = not user_anime_fidelity[res]
+    end
     
     save_anime_mode() 
     evaluate() 
@@ -1475,6 +1530,44 @@ mp.register_script_message("toggle-anime-fidelity", function()
     show_temp_osd(C.YELLOW .. "Anime Shader [" .. res .. "]: " .. status, 2)
     sync_state()
     update_uosc_menu()
+end)
+
+mp.register_script_message("set-anime-shader-mode", function(mode)
+    if external_power_active then
+        show_temp_osd(C.RED .. "Locked: " .. C.WHITE .. "Power Saving Mode Active", 2)
+        return
+    end
+    if not shaders_master_switch then show_temp_osd(profile_message(), 2) return end
+    if current_profile ~= "anime-shaders" then
+        show_temp_osd(C.RED .. "Locked: " .. C.WHITE .. "Anime Mode Required.", 2)
+        return
+    end
+
+    local res = get_resolution_mode()
+    if mode == "anime4k" then
+        if trt_active_preset ~= nil then trt_disable_filter_only() end
+        user_anime_fidelity[res] = false
+        save_anime_mode()
+        evaluate()
+        show_temp_osd(C.YELLOW .. "Anime Shaders Mode [" .. res .. "]: " .. C.MAGENTA .. "Anime4K / ArtCNN (GLSL)", 2)
+        sync_state()
+        update_uosc_menu()
+    elseif mode == "fsrcnnx" then
+        if trt_active_preset ~= nil then trt_disable_filter_only() end
+        user_anime_fidelity[res] = true
+        save_anime_mode()
+        evaluate()
+        show_temp_osd(C.YELLOW .. "Anime Shaders Mode [" .. res .. "]: " .. C.CYAN .. "FSRCNNX (Fidelity)", 2)
+        sync_state()
+        update_uosc_menu()
+    elseif mode == "tensorrt" then
+        if not TRT_AVAILABLE then
+            show_temp_osd(C.RED .. "TensorRT Unavailable: " .. C.WHITE .. "Run NixOS rebuild (mpv-trt)", 3)
+            return
+        end
+        local preset_id = trt_active_preset or trt_default_preset_for_res(res)
+        mp.commandv("script-message", "trt-upscale-set", preset_id)
+    end
 end)
 
 mp.register_script_message("set-hdr-display-mode", function(mode)
@@ -1528,6 +1621,7 @@ mp.register_script_message("toggle-global-shaders", function()
     save_anime_mode() 
     
     if not shaders_master_switch then
+        if trt_active_preset ~= nil then trt_disable_filter_only() end
         apply_shader_chain("")
         current_profile = ""
         show_temp_osd(C.RED .. "Shaders: " .. C.WHITE .. "Disabled", 2)
@@ -1563,8 +1657,8 @@ mp.register_script_message("toggle-line-thinner", function()
     local res = get_resolution_mode()
     local is_fidelity = user_anime_fidelity[res]
 
-    -- [FIXED] Changed is_anime_context to is_anime
-    if current_profile ~= "anime-shaders" or not is_fidelity then
+    -- [FIXED] Changed is_anime_context to is_anime, and lock when TensorRT is active
+    if current_profile ~= "anime-shaders" or not is_fidelity or trt_active_preset ~= nil then
         show_temp_osd(C.RED .. "Locked: " .. C.WHITE .. "Only Available in Anime Fidelity Mode", 2)
         return
     end
@@ -1684,6 +1778,10 @@ mp.register_script_message("set-anime4k-quality", function(quality)
     if current_profile ~= "anime-shaders" then return end
     
     local res = get_resolution_mode()
+    if trt_active_preset ~= nil then
+        show_temp_osd(C.RED .. "Locked: " .. C.WHITE .. "Switch Anime Shaders Mode to Anime4K first.", 2)
+        return
+    end
     if user_anime_fidelity[res] then
         show_temp_osd(C.RED .. "Locked: " .. C.WHITE .. "Disable Fidelity Mode first.", 2)
         return
@@ -1706,6 +1804,10 @@ mp.add_key_binding(nil, "toggle-anime4k-quality", function()
     if current_profile ~= "anime-shaders" then return end
     
     local res = get_resolution_mode()
+    if trt_active_preset ~= nil then
+        show_temp_osd(C.RED .. "Locked: " .. C.WHITE .. "Switch Anime Shaders Mode to Anime4K first.", 2)
+        return
+    end
     if user_anime_fidelity[res] then
         show_temp_osd(C.RED .. "Locked: " .. C.WHITE .. "Disable Fidelity Mode first.", 2)
         return
@@ -1743,8 +1845,12 @@ mp.register_script_message("anime4k-mode", function(mode)
     end
     if current_profile ~= "anime-shaders" then return end
 
-    -- [FIX] Correctly check the fidelity state for the current resolution
+    -- [FIX] Correctly check the fidelity/TensorRT state for the current resolution
     local res = get_resolution_mode()
+    if trt_active_preset ~= nil then
+        show_temp_osd(C.RED .. "Locked: " .. C.WHITE .. "Switch Anime Shaders Mode to Anime4K first.", 2)
+        return
+    end
     if user_anime_fidelity[res] then
         show_temp_osd(C.RED .. "Locked: " .. C.WHITE .. "Switch to Anime4K Mode to use.", 2)
         return
@@ -2059,13 +2165,21 @@ end)
 -------------------------------------------------
 -- TENSORRT AI MESSAGE HANDLERS
 -------------------------------------------------
-mp.register_script_message("trt-upscale-set", function(preset_id)
+local function activate_trt_preset(preset_id)
     if external_power_active then
         show_temp_osd(C.RED .. "Locked: " .. C.WHITE .. "Power Saving Mode Active", 2)
         return
     end
+    if not shaders_master_switch then
+        show_temp_osd(profile_message(), 2)
+        return
+    end
+    if current_profile ~= "anime-shaders" then
+        show_temp_osd(C.RED .. "Locked: " .. C.WHITE .. "Anime Mode Required.", 2)
+        return
+    end
     if not TRT_AVAILABLE then
-        show_temp_osd(C.RED .. "TensorRT niedostępne: " .. C.WHITE .. "uruchom rebuild (NixOS mpv-trt)", 3)
+        show_temp_osd(C.RED .. "TensorRT Unavailable: " .. C.WHITE .. "Run NixOS rebuild (mpv-trt)", 3)
         return
     end
     local chosen = trt_find_preset(preset_id)
@@ -2075,7 +2189,7 @@ mp.register_script_message("trt-upscale-set", function(preset_id)
         trt_saved_hwdec = mp.get_property("hwdec") or "auto"
     end
 
-    -- VapourSynth wymaga copy-back hwdec; czyścimy GLSL upscalery zachowując film-grain i uosc-backdrop-blur
+    -- VapourSynth requires copy-back hwdec; clear GLSL upscalers while keeping film-grain and uosc-backdrop-blur
     mp.set_property("hwdec", "auto-copy")
     trt_internal_shader_clear = true
     apply_shader_chain("")
@@ -2087,27 +2201,50 @@ mp.register_script_message("trt-upscale-set", function(preset_id)
     if cached then
         show_temp_osd(C.YELLOW .. "{\\b1}TensorRT:{\\b0} " .. C.CYAN .. chosen.title .. C.WHITE .. " (cached)", 2.5)
     else
-        show_temp_osd(C.YELLOW .. "{\\b1}TensorRT:{\\b0} " .. C.CYAN .. chosen.title .. "\\N" .. C.WHITE .. "Budowanie silnika dla tej rozdzielczości (jednorazowo ~10-40s)...", 6)
+        show_temp_osd(C.YELLOW .. "{\\b1}TensorRT:{\\b0} " .. C.CYAN .. chosen.title .. "\\N" .. C.WHITE .. "Building TensorRT engine for this resolution (first time ~10-40s)...", 6)
     end
 
     local vpy_path = TRT_VPY_DIR .. "/" .. chosen.id .. ".vpy"
     local filter_spec = string.format("@%s:vapoursynth=file=%s:buffered-frames=4:concurrent-frames=2", TRT_FILTER_LABEL, vpy_path)
     mp.commandv("no-osd", "vf", "add", filter_spec)
     trt_active_preset = chosen.id
+    trt_last_preset = chosen.id
     sync_state()
     update_uosc_menu()
+end
+
+-- Direct hotkey activation (Alt+1..Alt+6) and Anime Shaders Mode -> TensorRT AI
+mp.register_script_message("trt-upscale-set", function(preset_id)
+    activate_trt_preset(preset_id)
+end)
+
+-- Menu selection inside "TensorRT AI (VapourSynth)" (locked unless TensorRT AI mode is selected)
+mp.register_script_message("trt-upscale-select", function(preset_id)
+    if not TRT_AVAILABLE then
+        show_temp_osd(C.RED .. "TensorRT Unavailable: " .. C.WHITE .. "Run NixOS rebuild (mpv-trt)", 3)
+        return
+    end
+    if current_profile ~= "anime-shaders" then
+        show_temp_osd(C.RED .. "Locked: " .. C.WHITE .. "Anime Mode Required.", 2)
+        return
+    end
+    if trt_active_preset == nil then
+        show_temp_osd(C.RED .. "Locked: " .. C.WHITE .. "Switch Anime Shaders Mode to TensorRT AI first.", 2)
+        return
+    end
+    activate_trt_preset(preset_id)
 end)
 
 mp.register_script_message("trt-upscale-off", function()
     if trt_active_preset == nil then
-        show_temp_osd(C.YELLOW .. "TensorRT: " .. C.WHITE .. "already OFF", 1.5)
+        show_temp_osd(C.YELLOW .. "TensorRT: " .. C.WHITE .. "Already OFF", 1.5)
         return
     end
     trt_disable_filter_only()
     evaluate()
     sync_state()
     update_uosc_menu()
-    show_temp_osd(C.YELLOW .. "{\\b1}TensorRT:{\\b0} " .. C.WHITE .. "OFF (przywrócono GLSL)", 2)
+    show_temp_osd(C.YELLOW .. "{\\b1}TensorRT:{\\b0} " .. C.WHITE .. "OFF (Restored GLSL)", 2)
 end)
 
 mp.register_event("file-loaded", function()

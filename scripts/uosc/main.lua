@@ -855,10 +855,19 @@ function create_default_menu_items()
     -- Calculate Lock States
     local is_anime = get_anime_state("is_anime_context")
     local fidelity_active = get_anime_state("anime_fidelity")
+    local trt_available = get_anime_state("trt_available")
+    local trt_active = get_anime_state("trt_active")
+    local trt_allowed = get_anime_state("trt_allowed")
     local a4k_allowed = get_anime_state("anime4k_allowed")
+    local shader_mode = anime_cache["anime_shader_mode"] or (trt_active and "tensorrt" or (fidelity_active and "fsrcnnx" or "anime4k"))
+    local shader_mode_label = anime_cache["anime_shader_mode_label"] or (trt_active and "TensorRT AI" or (fidelity_active and "FSRCNNX" or "Anime4K"))
 
-    local lock_hint = is_anime and "" or " (Locked)"
-    local a4k_hint = a4k_allowed and "" or (is_anime and "Disabled (Fidelity ON)" or " (Locked)")
+    local lock_hint = is_anime and "" or "Locked (Non-Anime)"
+    local a4k_hint = a4k_allowed and "" or ((not is_anime) and "Locked (Non-Anime)" or (trt_active and "Disabled (TensorRT ON)" or "Disabled (Fidelity ON)"))
+    local trt_hint = (not trt_available) and "Runtime Unavailable"
+        or (trt_allowed and (anime_cache["trt_preset_short"] or "OFF")
+        or ((not is_anime) and "Locked (Non-Anime)"
+        or (fidelity_active and "Disabled (Fidelity ON)" or "Disabled (Anime4K ON)")))
 
     -- Dynamic Labels for Ultra Mode Descriptions
     local is_ultra = (get_anime_state("anime4k_quality") == "ultra")
@@ -993,18 +1002,20 @@ function create_default_menu_items()
                     }
                 },
 
-				-- [NEW] Anime Fidelity Toggle
-				-- Active: If Fidelity is ON
-				-- Muted: ONLY if we are NOT in Anime Context. (Unlocked for both Fidelity and Anime4K modes)
+				-- 3-Way Anime Shaders Mode Selector (Anime4K / FSRCNNX / TensorRT AI)
 				{
-					title = "Anime Shaders Mode: " .. (fidelity_active and "FSRCNNX" or "Anime4K"),
-					value = "script-message toggle-anime-fidelity",
-					active = fidelity_active,
+					title = "Anime Shaders Mode: " .. shader_mode_label,
+					icon = "auto_fix_high",
 					muted = not is_anime,
-					hint = lock_hint
+					hint = lock_hint,
+					items = {
+						{ title = "Anime4K / ArtCNN (GLSL)",   hint = "Fast / HQ / ArtCNN", value = "script-message set-anime-shader-mode anime4k",  active = (shader_mode == "anime4k") },
+						{ title = "FSRCNNX (Fidelity)",        hint = "LineArt / Mild",     value = "script-message set-anime-shader-mode fsrcnnx",  active = (shader_mode == "fsrcnnx") },
+						{ title = "TensorRT AI (VapourSynth)", hint = (not trt_available) and "Runtime Unavailable" or "CUDA / FP16", value = "script-message set-anime-shader-mode tensorrt", active = (shader_mode == "tensorrt"), muted = not trt_available },
+					}
 				},
 
-				-- Anime4K Quality Toggle (Greyed out if Fidelity ON or Not Anime)
+				-- Anime4K Quality Toggle (Greyed out if Fidelity ON, TensorRT ON, or Not Anime)
 				{
 					title = "Anime4K Quality",
 					icon = "high_quality",
@@ -1041,16 +1052,15 @@ function create_default_menu_items()
                 {
                     title = 'TensorRT AI (VapourSynth)',
                     icon = 'memory',
-                    muted = not get_anime_state("trt_available"),
-                    hint = (not get_anime_state("trt_available")) and 'Runtime unavailable' or (anime_cache["trt_preset_short"] or 'OFF'),
+                    muted = not trt_allowed,
+                    hint = trt_hint,
                     items = {
-                        { title = 'OFF (Powrót do GLSL)', hint = 'Alt+0', value = 'script-message trt-upscale-off', active = not get_anime_state("trt_active") },
-                        { title = 'AnimeJaNai HD V3.1 SPANF3 (Perf)', hint = 'Alt+1 • 1080p→4K', value = 'script-message trt-upscale-set animejanai-hd-perf', active = (anime_cache["trt_preset"] == "animejanai-hd-perf") },
-                        { title = 'AnimeJaNai HD V3.1 SPANF3 (Bal)',  hint = 'Alt+2 • 720p/1080p', value = 'script-message trt-upscale-set animejanai-hd-bal', active = (anime_cache["trt_preset"] == "animejanai-hd-bal") },
-                        { title = 'AnimeJaNai SD Compact',            hint = 'Alt+3 • 480p fast', value = 'script-message trt-upscale-set animejanai-sd-compact', active = (anime_cache["trt_preset"] == "animejanai-sd-compact") },
-                        { title = 'AniSD SPAN (Anti-Compression)',    hint = 'Alt+4 • 480p bal', value = 'script-message trt-upscale-set anisd-span', active = (anime_cache["trt_preset"] == "anisd-span") },
-                        { title = 'AniSD RealPLKSR (Max Detail)',     hint = 'Alt+5 • 480p lines', value = 'script-message trt-upscale-set anisd-realplksr', active = (anime_cache["trt_preset"] == "anisd-realplksr") },
-                        { title = 'ArtCNN R8F64 (ResNet Luma)',       hint = 'Alt+6 • 2x faithful', value = 'script-message trt-upscale-set artcnn-r8f64', active = (anime_cache["trt_preset"] == "artcnn-r8f64") },
+                        { title = 'AnimeJaNai HD V3.1 SPANF3 (Perf)', hint = 'Alt+1 • 1080p→4K', value = 'script-message trt-upscale-select animejanai-hd-perf', active = (anime_cache["trt_preset"] == "animejanai-hd-perf") },
+                        { title = 'AnimeJaNai HD V3.1 SPANF3 (Bal)',  hint = 'Alt+2 • 720p/1080p', value = 'script-message trt-upscale-select animejanai-hd-bal', active = (anime_cache["trt_preset"] == "animejanai-hd-bal") },
+                        { title = 'AnimeJaNai SD Compact',            hint = 'Alt+3 • 480p fast', value = 'script-message trt-upscale-select animejanai-sd-compact', active = (anime_cache["trt_preset"] == "animejanai-sd-compact") },
+                        { title = 'AniSD SPAN (Anti-Compression)',    hint = 'Alt+4 • 480p bal', value = 'script-message trt-upscale-select anisd-span', active = (anime_cache["trt_preset"] == "anisd-span") },
+                        { title = 'AniSD RealPLKSR (Max Detail)',     hint = 'Alt+5 • 480p lines', value = 'script-message trt-upscale-select anisd-realplksr', active = (anime_cache["trt_preset"] == "anisd-realplksr") },
+                        { title = 'ArtCNN R8F64 (ResNet Luma)',       hint = 'Alt+6 • 2x faithful', value = 'script-message trt-upscale-select artcnn-r8f64', active = (anime_cache["trt_preset"] == "artcnn-r8f64") },
                     }
                 },
 
@@ -1095,32 +1105,38 @@ function create_default_menu_items()
                             title = "Adaptive Sharpen: " .. (get_anime_state("sharpen_active") and "ON" or "OFF"), 
                             value = "script-message toggle-adaptive-sharpen", 
                             active = get_anime_state("sharpen_active"),
-                            muted = not get_anime_state("shaders_enabled"), 
-                            hint = not get_anime_state("shaders_enabled") and "Locked (Master OFF)" or ""
+                            muted = (not get_anime_state("shaders_enabled")) or trt_active, 
+                            hint = (not get_anime_state("shaders_enabled")) and "Locked (Master OFF)" or (trt_active and "Disabled (TensorRT ON)" or "")
                          },
 
                          {
                              title = 'Anime Line Thinner', -- [v4.5] Anime Line Thinner Toggle
                              value = 'script-message toggle-line-thinner',
                              active = get_anime_state("line_thinner_enabled"),
-                             -- Dims the text if the parent Fidelity mode is not active
-                             muted = not (get_anime_state("is_anime_context") and not get_anime_state("fidelity_active"))
+                             -- Dims the text if the parent Fidelity mode is not active or TensorRT is ON
+                             muted = not (is_anime and fidelity_active and not trt_active),
+                             hint = trt_active and "Disabled (TensorRT ON)" or ""
                          },
 
                          {
                              title = "Slim Shader Chain (Cool GPU): " .. (get_anime_state("slim_shaders_enabled") and "ON" or "OFF"),
                              value = "script-message toggle-slim-shaders",
                              active = get_anime_state("slim_shaders_enabled"),
-                             muted = not get_anime_state("shaders_enabled"),
-                             hint = not get_anime_state("shaders_enabled") and "Locked (Master OFF)" or "Skips Krig/SSim"
+                             muted = (not get_anime_state("shaders_enabled")) or trt_active,
+                             hint = (not get_anime_state("shaders_enabled")) and "Locked (Master OFF)" or (trt_active and "Disabled (TensorRT ON)" or "Skips Krig/SSim")
                          },
 
                          {
                              title = "Film Grain: " .. (({ off = "OFF", subtle = "Subtle", medium = "Medium", strong = "Strong" })[get_anime_state("film_grain_mode") or "off"] or "OFF"),
-                             value = "script-message cycle-film-grain",
-                             active = (get_anime_state("film_grain_mode") or "off") ~= "off",
+                             icon = "grain",
                              muted = not get_anime_state("shaders_enabled"),
-                             hint = not get_anime_state("shaders_enabled") and "Locked (Master OFF)" or "Post-Upscale"
+                             hint = not get_anime_state("shaders_enabled") and "Locked (Master OFF)" or "Post-Upscale",
+                             items = {
+                                 { title = "OFF",    value = "script-message set-film-grain off",    active = ((get_anime_state("film_grain_mode") or "off") == "off") },
+                                 { title = "Subtle", value = "script-message set-film-grain subtle", active = ((get_anime_state("film_grain_mode") or "off") == "subtle") },
+                                 { title = "Medium", value = "script-message set-film-grain medium", active = ((get_anime_state("film_grain_mode") or "off") == "medium") },
+                                 { title = "Strong", value = "script-message set-film-grain strong", active = ((get_anime_state("film_grain_mode") or "off") == "strong") },
+                             }
                          },
 
                          {
