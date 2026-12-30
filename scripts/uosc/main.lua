@@ -1059,7 +1059,7 @@ function create_default_menu_items()
                         { title = 'AnimeJaNai HD V3.1 SPANF3 (Bal)',  hint = 'Alt+2 • 720p/1080p', value = 'script-message trt-upscale-select animejanai-hd-bal', active = (anime_cache["trt_preset"] == "animejanai-hd-bal") },
                         { title = 'AnimeJaNai SD Compact',            hint = 'Alt+3 • 480p fast', value = 'script-message trt-upscale-select animejanai-sd-compact', active = (anime_cache["trt_preset"] == "animejanai-sd-compact") },
                         { title = 'AniSD SPAN (Anti-Compression)',    hint = 'Alt+4 • 480p bal', value = 'script-message trt-upscale-select anisd-span', active = (anime_cache["trt_preset"] == "anisd-span") },
-                        { title = 'AniSD RealPLKSR (Max Detail)',     hint = 'Alt+5 • 480p lines', value = 'script-message trt-upscale-select anisd-realplksr', active = (anime_cache["trt_preset"] == "anisd-realplksr") },
+                        { title = 'AniSD SPAN (Clean / Detail)',      hint = 'Alt+5 • 480p sharp', value = 'script-message trt-upscale-select anisd-span-detail', active = (anime_cache["trt_preset"] == "anisd-span-detail") },
                         { title = 'ArtCNN R8F64 (ResNet Luma)',       hint = 'Alt+6 • 2x faithful', value = 'script-message trt-upscale-select artcnn-r8f64', active = (anime_cache["trt_preset"] == "artcnn-r8f64") },
                     }
                 },

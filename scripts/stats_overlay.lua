@@ -71,7 +71,7 @@ local function get_active_shader()
         if vf:find("animejanai%-hd%-bal") then return "TensorRT (AnimeJaNai HD V3.1 Bal)" end
         if vf:find("animejanai%-sd%-compact") then return "TensorRT (AnimeJaNai SD Compact)" end
         if vf:find("anisd%-span") then return "TensorRT (AniSD SPAN)" end
-        if vf:find("anisd%-realplksr") then return "TensorRT (AniSD RealPLKSR)" end
+        if vf:find("anisd%-span%-detail") then return "TensorRT (AniSD SPAN Detail)" end
         if vf:find("artcnn%-r8f64") then return "TensorRT (ArtCNN R8F64)" end
         return "TensorRT (VapourSynth)"
     end

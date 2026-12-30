@@ -171,9 +171,9 @@ local TRT_PRESETS = {
     { id = "animejanai-hd-perf",    key = "Alt+1", title = "AnimeJaNai HD V3.1 SPANF3 (Perf)", short = "AnimeJaNai HD V3.1 Perf", hint = "1080p→4K fast",     onnx = "animejanai-hd-v3.1-perf-spanf3.onnx" },
     { id = "animejanai-hd-bal",     key = "Alt+2", title = "AnimeJaNai HD V3.1 SPANF3 (Bal)",  short = "AnimeJaNai HD V3.1 Bal",  hint = "720p/1080p HQ",     onnx = "animejanai-hd-v3.1-bal-spanf3.onnx" },
     { id = "animejanai-sd-compact", key = "Alt+3", title = "AnimeJaNai SD Compact",            short = "AnimeJaNai SD Compact",   hint = "480p fast",         onnx = "animejanai-sd-compact.onnx" },
-    { id = "anisd-span",            key = "Alt+4", title = "AniSD SPAN (Anti-Compression)",    short = "AniSD SPAN",              hint = "480p balanced",     onnx = "anisd-span.onnx" },
-    { id = "anisd-realplksr",       key = "Alt+5", title = "AniSD RealPLKSR (Max Detail)",     short = "AniSD RealPLKSR",         hint = "480p best lines",   onnx = "anisd-realplksr.onnx" },
-    { id = "artcnn-r8f64",          key = "Alt+6", title = "ArtCNN R8F64 (ResNet Luma)",       short = "ArtCNN R8F64",            hint = "2x ultra-faithful", onnx = "artcnn-r8f64.onnx" },
+    { id = "anisd-span",            key = "Alt+4", title = "AniSD SPAN (Anti-Compression)",    short = "AniSD SPAN",              hint = "480p balanced",     onnx = "anisd-span-fp16.onnx" },
+    { id = "anisd-span-detail",     key = "Alt+5", title = "AniSD SPAN (Clean / Detail)",      short = "AniSD SPAN Detail",       hint = "480p sharp lines",  onnx = "anisd-span-detail-fp16.onnx" },
+    { id = "artcnn-r8f64",          key = "Alt+6", title = "ArtCNN R8F64 (ResNet Luma)",       short = "ArtCNN R8F64",            hint = "2x ultra-faithful", onnx = "artcnn-r8f64-fp16.onnx" },
 }
 
 local trt_active_preset = nil
