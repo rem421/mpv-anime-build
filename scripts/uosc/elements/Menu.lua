@@ -1362,6 +1362,7 @@ function Menu:command_or_event(command, params, event)
 end
 
 function Menu:render()
+	self.pointer_hovered = false
 	for _, menu in ipairs(self.all) do
 		if menu.fling then
 			local time_delta = state.render_last_time - menu.fling.time
@@ -1385,6 +1386,25 @@ function Menu:render()
 	local function draw_menu(menu, x, pos)
 		local is_current, is_parent, is_submenu = pos == 0, pos < 0, pos > 0
 		local menu_opacity = (pos == 0 and 1 or config.opacity.submenu ^ math.abs(pos)) * self.opacity
+		-- Juicy in-place radial spring pop for RMB menu & submenus (zero sliding)
+		local target_open = self.is_closing and 0 or 1
+		if not self._open_spring then self._open_spring = {val = 0, vel = 0, settled = false} end
+		if pos == 0 then
+			self._open_spring = uosc_spring(self._open_spring, target_open, 680, 27)
+		end
+		local ms = self._open_spring.val
+		local appear = (ms - 1) * 7.5 * state.scale
+		local sub_settled = true
+		if is_submenu then
+			if not menu._sub_spring then menu._sub_spring = {val = 0, vel = 0, settled = false} end
+			menu._sub_spring = uosc_spring(menu._sub_spring, 1, 680, 27)
+			local ss = menu._sub_spring.val
+			appear = appear + (ss - 1) * 7.5 * state.scale
+			menu_opacity = menu_opacity * clamp(0, ss * 1.45, 1)
+			sub_settled = (ss >= 0.55)
+		else
+			menu._sub_spring = nil
+		end
 		-- Scrollable content area coordinates
 		local content_rect = {
 			ax = x + self.padding,
@@ -1405,11 +1425,17 @@ function Menu:render()
 		}
 		local blur_action_index = self.mouse_nav and menu.action_index ~= nil
 
-		-- Background
-		ass:rect(bg_rect.ax, bg_rect.ay, bg_rect.bx, bg_rect.by, {
+		-- Background (steady blur rect activates right as menu pops in)
+		local bg_radius = state.radius > 0 and math.min(state.radius + self.padding, state.radius * 3) or 0
+		if math.abs(self.offset_x or 0) < 1 and ms >= 0.55 and sub_settled then
+			add_blur_rect(bg_rect.ax, bg_rect.ay, bg_rect.bx, bg_rect.by, bg_radius, menu_opacity)
+		end
+		ass:rect(bg_rect.ax - appear, bg_rect.ay - appear, bg_rect.bx + appear, bg_rect.by + appear, {
 			color = bg,
-			opacity = menu_opacity * config.opacity.menu,
-			radius = state.radius > 0 and math.min(state.radius + self.padding, state.radius * 3) or 0,
+			radius = bg_radius,
+			border = 1,
+			border_color = config.color.window_border,
+			opacity = {primary = menu_opacity * config.opacity.menu, border = menu_opacity * 0.45},
 		})
 
 		if is_parent then
@@ -1436,6 +1462,33 @@ function Menu:render()
 			end))
 		end
 
+		-- Gliding Material 3 selection pill + vertical left accent indicator (juicy magnetic spring)
+		local sel_idx = menu.selected_index
+		local target_rel_y = sel_idx and (self.scroll_step * (sel_idx - 1) - menu.scroll_y) or (menu._glide_spring and menu._glide_spring.val)
+		if target_rel_y then
+			menu._glide_spring = uosc_spring(menu._glide_spring, target_rel_y, 780, 34, 780, 34, 0.25)
+		end
+		menu._glide_op = uosc_animate(menu._glide_op, sel_idx and 1 or 0, 24)
+		if menu._glide_spring and menu._glide_op > 0.01 then
+			local gy = content_rect.ay + menu._glide_spring.val
+			local gby = gy + self.item_height
+			local g_clip = (gy < content_rect.ay or gby > content_rect.by) and scroll_clip or nil
+			ass:rect(content_rect.ax, gy, content_rect.bx, gby, {
+				radius = state.radius,
+				color = fg,
+				opacity = 0.16 * menu._glide_op * menu_opacity,
+				clip = g_clip,
+			})
+			local bar_w = math.max(2.5, round(3 * state.scale))
+			local bar_pad = round(6 * state.scale)
+			ass:rect(content_rect.ax + 3, gy + bar_pad, content_rect.ax + 3 + bar_w, gby - bar_pad, {
+				radius = bar_w / 2,
+				color = fg,
+				opacity = 0.90 * menu._glide_op * menu_opacity,
+				clip = g_clip,
+			})
+		end
+
 		---@type MenuAction|nil
 		local selected_action
 		for index = start_index, end_index, 1 do
@@ -1457,9 +1510,12 @@ function Menu:render()
 				by = math.min(item_ay + self.scroll_step, bg_rect.by),
 			}
 
-			-- Select hovered item
-			if is_current and self.mouse_nav
-				and (submenu_is_hovered or get_point_to_rectangle_proximity(cursor, item_rect_hitbox) <= 0) then
+			-- Select hovered item & flag clickable pointer hand
+			local item_is_hovered = is_current and (submenu_is_hovered or get_point_to_rectangle_proximity(cursor, item_rect_hitbox) <= 0)
+			if item_is_hovered and item.selectable ~= false and item.value ~= 'ignore' then
+				self.pointer_hovered = true
+			end
+			if self.mouse_nav and item_is_hovered then
 				self.mouse_hovered_index = index
 				-- Do not select items if cursor is moving towards a submenu
 				if item.selectable ~= false and (not submenu_rect or not cursor:direction_to_rectangle_distance(submenu_rect)) then
@@ -1495,13 +1551,12 @@ function Menu:render()
 				)
 			end
 
-			-- Background
-			local highlight_opacity = 0 + (item.active and 0.8 or 0) + (is_selected and 0.15 or 0)
-			if highlight_opacity > 0 then
+			-- Background (active item solid accent pill; hovered selection handled by gliding pill above)
+			if item.active then
 				ass:rect(content_rect.ax, item_ay, content_rect.bx, item_by, {
 					radius = state.radius,
 					color = fg,
-					opacity = highlight_opacity * menu_opacity,
+					opacity = (0.85 + (is_selected and 0.10 or 0)) * menu_opacity,
 					clip = item_clip,
 				})
 			end

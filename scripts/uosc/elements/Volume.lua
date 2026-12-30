@@ -51,11 +51,18 @@ function VolumeSlider:handle_wheel_up() self:set_volume(state.volume + options.v
 function VolumeSlider:handle_wheel_down() self:set_volume(state.volume - options.volume_step) end
 
 function VolumeSlider:render()
-	local visibility = self:get_visibility()
-	local ax, ay, bx, by = self.ax, self.ay, self.bx, self.by
-	local width, height = bx - ax, by - ay
+	local raw_vis = self:get_visibility()
+	local width, height = self.bx - self.ax, self.by - self.ay
+	local curtain_open = Elements.curtain and Elements.curtain.opacity > 0.01
+	self._spring = uosc_spring(self._spring, (not curtain_open and raw_vis > 0.12) and 1 or 0, 620, 26)
+	local s = self._spring.val
+	local visibility = clamp(0, s * 1.45, 1)
 
-	if width <= 0 or height <= 0 or visibility <= 0 then return end
+	if width <= 0 or height <= 0 or visibility <= 0.005 then return end
+
+	-- Snappy spring slide-in from side edge for Volume
+	local slide_x = round((1 - s) * 52 * state.scale) * (options.volume == 'left' and -1 or 1)
+	local ax, ay, bx, by = self.ax + slide_x, self.ay, self.bx + slide_x, self.by
 
 	cursor:zone('primary_down', self, function()
 		self.pressed = true
@@ -66,125 +73,83 @@ function VolumeSlider:render()
 	cursor:zone('wheel_up', self, function() self:handle_wheel_up() end)
 
 	local ass = assdraw.ass_new()
-	local nudge_y, nudge_size = self.draw_nudge and self.nudge_y or -math.huge, self.nudge_size
-	local volume_y = self.ay + self.border_size +
-		((height - (self.border_size * 2)) * (1 - math.min(state.volume / state.volume_max, 1)))
+	local target_ratio = state.mute and 0 or clamp(0, state.volume / math.max(1, state.volume_max), 1)
+	self._vol_spring = uosc_spring(self._vol_spring, target_ratio, 700, 32, 700, 32)
+	local vol_ratio = clamp(0, self._vol_spring.val, 1)
+	local pad = round(4 * state.scale)
+	local pill_r = math.min(state.radius, math.floor(width / 2))
+	local inner_r = math.max(4, pill_r - pad)
+	local inner_ax, inner_ay = ax + pad, ay + pad
+	local inner_bx, inner_by = bx - pad, by - pad
+	local inner_h = math.max(1, inner_by - inner_ay)
+	local fill_h = inner_h * vol_ratio
+	local fill_ay = inner_by - fill_h
 
-	-- Draws a rectangle with nudge at requested position
-	---@param p number Padding from slider edges.
-	---@param r number Border radius.
-	---@param cy? number A y coordinate where to clip the path from the bottom.
-	function create_nudged_path(p, r, cy)
-		cy = cy or ay + p
-		local ax, bx, by = ax + p, bx - p, by - p
-		local d, rh = r * 2, r / 2
-		local nudge_size = ((QUARTER_PI_SIN * (nudge_size - p)) + p) / QUARTER_PI_SIN
-		local path = assdraw.ass_new()
-		path:move_to(bx - r, by)
-		path:line_to(ax + r, by)
-		if cy > by - d then
-			local subtracted_radius = (d - (cy - (by - d))) / 2
-			local xbd = (r - subtracted_radius * 1.35) -- x bezier delta
-			path:bezier_curve(ax + xbd, by, ax + xbd, cy, ax + r, cy)
-			path:line_to(bx - r, cy)
-			path:bezier_curve(bx - xbd, cy, bx - xbd, by, bx - r, by)
-		else
-			path:bezier_curve(ax + rh, by, ax, by - rh, ax, by - r)
-			local nudge_bottom_y = nudge_y + nudge_size
+	local is_hover = self.proximity_raw <= 0 or self.pressed
+	local h = uosc_animate(self._hover_t, is_hover and 1 or 0, 22)
+	self._hover_t = h
 
-			if cy + rh <= nudge_bottom_y then
-				path:line_to(ax, nudge_bottom_y)
-				if cy <= nudge_y then
-					path:line_to((ax + nudge_size), nudge_y)
-					local nudge_top_y = nudge_y - nudge_size
-					if cy <= nudge_top_y then
-						local r, rh = r, rh
-						if cy > nudge_top_y - r then
-							r = nudge_top_y - cy
-							rh = r / 2
-						end
-						path:line_to(ax, nudge_top_y)
-						path:line_to(ax, cy + r)
-						path:bezier_curve(ax, cy + rh, ax + rh, cy, ax + r, cy)
-						path:line_to(bx - r, cy)
-						path:bezier_curve(bx - rh, cy, bx, cy + rh, bx, cy + r)
-						path:line_to(bx, nudge_top_y)
-					else
-						local triangle_side = cy - nudge_top_y
-						path:line_to((ax + triangle_side), cy)
-						path:line_to((bx - triangle_side), cy)
-					end
-					path:line_to((bx - nudge_size), nudge_y)
-				else
-					local triangle_side = nudge_bottom_y - cy
-					path:line_to((ax + triangle_side), cy)
-					path:line_to((bx - triangle_side), cy)
-				end
-				path:line_to(bx, nudge_bottom_y)
-			else
-				path:line_to(ax, cy + r)
-				path:bezier_curve(ax, cy + rh, ax + rh, cy, ax + r, cy)
-				path:line_to(bx - r, cy)
-				path:bezier_curve(bx - rh, cy, bx, cy + rh, bx, cy + r)
-			end
-			path:line_to(bx, by - r)
-			path:bezier_curve(bx, by - rh, bx - rh, by, bx - r, by)
-		end
-		return path
+	-- Steady blur rect once slide-in spring has settled (zero ghost blur box during motion)
+	if s >= 0.94 and math.abs(slide_x) <= 3 then
+		add_blur_rect(self.ax, self.ay, self.bx, self.by, pill_r, visibility)
 	end
 
-	-- BG & FG paths
-	local bg_path = create_nudged_path(0, state.radius + self.border_size)
-	local fg_path = create_nudged_path(self.border_size, state.radius, volume_y)
-
-	-- Background
-	ass:new_event()
-	ass:append('{\\rDefault\\an7\\blur0\\bord0\\1c&H' .. bg ..
-		'\\iclip(' .. fg_path.scale .. ', ' .. fg_path.text .. ')}')
-	ass:opacity(config.opacity.slider, visibility)
-	ass:pos(0, 0)
-	ass:draw_start()
-	ass:append(bg_path.text)
-	ass:draw_stop()
-
-	-- Foreground
-	ass:new_event()
-	ass:append('{\\rDefault\\an7\\blur0\\bord0\\1c&H' .. fg .. '}')
-	ass:opacity(config.opacity.slider_gauge, visibility)
-	ass:pos(0, 0)
-	ass:draw_start()
-	ass:append(fg_path.text)
-	ass:draw_stop()
-
-	-- Current volume value
-	local volume_string = tostring(round(state.volume * 10) / 10)
-	local font_size = round(((width * 0.6) - (#volume_string * (width / 20))) * options.font_scale)
-	if volume_y < self.by - self.spacing then
-		ass:txt(self.ax + (width / 2), self.by - self.spacing, 2, volume_string, {
-			size = font_size,
-			color = fgt,
-			opacity = visibility,
-			clip = '\\clip(' .. fg_path.scale .. ', ' .. fg_path.text .. ')',
+	-- Soft accent outer glow on hover/drag
+	if h > 0.05 then
+		local g = 2.0 * h * state.scale
+		ass:rect(ax - g, ay - g, bx + g, by + g, {
+			color = fg,
+			radius = pill_r + g,
+			opacity = visibility * 0.14 * h,
 		})
 	end
-	if volume_y > self.by - self.spacing - font_size then
-		ass:txt(self.ax + (width / 2), self.by - self.spacing, 2, volume_string, {
-			size = font_size,
-			color = bgt,
-			opacity = visibility,
-			clip = '\\iclip(' .. fg_path.scale .. ', ' .. fg_path.text .. ')',
+
+	-- Dark Ryoku frosted-glass pill shell with 1px rim
+	ass:rect(ax, ay, bx, by, {
+		color = bg,
+		radius = pill_r,
+		border = 1,
+		border_color = uosc_lerp_bgr(config.color.window_border, fg, h * 0.85),
+		opacity = {primary = visibility * config.opacity.slider, border = visibility * (0.45 + 0.45 * h)},
+	})
+
+	-- Inner muted vertical groove track
+	ass:rect(inner_ax, inner_ay, inner_bx, inner_by, {
+		color = bgt,
+		radius = inner_r,
+		opacity = visibility * 0.12,
+	})
+
+	-- Smooth spring-gliding warm accent fill
+	if fill_h > 2 then
+		local fill_r = math.min(inner_r, math.floor(fill_h / 2))
+		ass:rect(inner_ax, fill_ay, inner_bx, inner_by, {
+			color = fg,
+			radius = fill_r,
+			opacity = visibility * config.opacity.slider_gauge,
 		})
 	end
+
+	-- Crisp percentage value at top of pill (auto-inverts against fill; speaker icon lives in circular mute pill below)
+	local cx = ax + width / 2
+	local volume_string = tostring(round(state.volume))
+	local font_size = round(math.max(9, width * 0.34) * options.font_scale)
+	local text_y = inner_ay + round(font_size * 0.85)
+	local text_on_fill = fill_ay < text_y
+	ass:txt(cx, text_y, 5, volume_string, {
+		size = font_size,
+		color = text_on_fill and fgt or bgt,
+		opacity = visibility * 0.92,
+	})
 
 	-- Disabled stripes for no audio
 	if not state.has_audio then
-		local fg_100_path = create_nudged_path(self.border_size, state.radius)
 		local texture_opts = {
 			size = 200,
 			color = 'ffffff',
 			opacity = visibility * 0.1,
 			anchor_x = ax,
-			clip = '\\clip(' .. fg_100_path.scale .. ',' .. fg_100_path.text .. ')',
+			clip = string.format('\\clip(%d,%d,%d,%d)', inner_ax, inner_ay, inner_bx, inner_by),
 		}
 		ass:texture(ax, ay, bx, by, 'a', texture_opts)
 		texture_opts.color = '000000'
@@ -223,20 +188,21 @@ end
 function Volume:update_dimensions()
 	self.size = round(options.volume_size * state.scale)
 	local min_y = Elements:v('top_bar', 'by') or Elements:v('window_border', 'size', 0)
-	local max_y = Elements:v('controls', 'ay') or Elements:v('timeline', 'ay')
+	local max_y = Elements:v('timeline', 'ay') or Elements:v('controls', 'ay')
 		or display.height - Elements:v('window_border', 'size', 0)
 	local available_height = max_y - min_y
-	local max_height = available_height * 0.8
-	local height = round(math.min(self.size * 8, max_height))
-	self.enabled = height > self.size * 2 -- don't render if too small
-	local margin = (self.size / 2) + Elements:v('window_border', 'size', 0)
+	local max_height = available_height * 0.72
+	local height = round(math.min(self.size * 7.2, max_height))
+	self.enabled = height > self.size * 2.5 -- don't render if too small
+	local margin = round(24 * state.scale) + Elements:v('window_border', 'size', 0)
+	local gap = round(8 * state.scale)
 	self.ax = round(options.volume == 'left' and margin or display.width - margin - self.size)
 	self.ay = min_y + round((available_height - height) / 2)
 	self.bx = round(self.ax + self.size)
 	self.by = round(self.ay + height)
 	self.mute_ay = self.by - self.size
 	self.slider.enabled = self.enabled
-	self.slider:set_coordinates(self.ax, self.ay, self.bx, self.mute_ay)
+	self.slider:set_coordinates(self.ax, self.ay, self.bx, self.mute_ay - gap)
 end
 
 function Volume:on_display() self:update_dimensions() end
@@ -247,8 +213,17 @@ function Volume:on_controls_reflow() self:update_dimensions() end
 function Volume:on_options() self:update_dimensions() end
 
 function Volume:render()
-	local visibility = self:get_visibility()
-	if visibility <= 0 then return end
+	local raw_vis = self:get_visibility()
+	local curtain_open = Elements.curtain and Elements.curtain.opacity > 0.01
+	local s = self.slider._spring and self.slider._spring.val or 0
+	if not self.slider._spring then
+		self.slider._spring = uosc_spring(self.slider._spring, (not curtain_open and raw_vis > 0.12) and 1 or 0, 620, 26)
+		s = self.slider._spring.val
+	end
+	local visibility = clamp(0, s * 1.45, 1)
+	if visibility <= 0.005 then return end
+
+	local slide_x = round((1 - s) * 52 * state.scale) * (options.volume == 'left' and -1 or 1)
 
 	-- Reset volume on secondary click
 	cursor:zone('secondary_click', self, function()
@@ -256,28 +231,49 @@ function Volume:render()
 		mp.set_property_native('volume', 100)
 	end)
 
-	-- Mute button
-	local mute_rect = {ax = self.ax, ay = self.mute_ay, bx = self.bx, by = self.by}
+	-- Ryoku rounded-square mute button sliding in lockstep with the volume bar
+	local mute_rect = {ax = self.ax + slide_x, ay = self.mute_ay, bx = self.bx + slide_x, by = self.by}
 	cursor:zone('primary_down', mute_rect, function() mp.commandv('cycle', 'mute') end)
+	local is_hover = get_point_to_rectangle_proximity(cursor, mute_rect) <= 0
+	self._mute_hover = uosc_spring(self._mute_hover, is_hover and 1 or 0, 740, 26)
+	local mh = self._mute_hover.val
+	local mhc = clamp(0, mh, 1)
+	local accent_t = state.mute and 1 or mhc
+
 	local ass = assdraw.ass_new()
-	local width_half = (mute_rect.bx - mute_rect.ax) / 2
-	local height_half = (mute_rect.by - mute_rect.ay) / 2
-	local icon_size = math.min(width_half, height_half) * 1.5
-	local icon_name, horizontal_shift = 'volume_up', 0
-	if state.mute then
-		icon_name = 'volume_off'
-	elseif state.volume <= 0 then
-		icon_name, horizontal_shift = 'volume_mute', height_half * 0.25
-	elseif state.volume <= 60 then
-		icon_name, horizontal_shift = 'volume_down', height_half * 0.125
+	local cx = (mute_rect.ax + mute_rect.bx) / 2
+	local cy = (mute_rect.ay + mute_rect.by) / 2
+	local base_r = math.min(state.radius, math.floor((self.bx - self.ax) / 2))
+	local pop = 2.0 * mh * state.scale
+	local dax, day = mute_rect.ax - pop, mute_rect.ay - pop
+	local dbx, dby = mute_rect.bx + pop, mute_rect.by + pop
+
+	if s >= 0.94 and math.abs(slide_x) <= 3 then
+		add_blur_rect(self.ax, self.mute_ay, self.bx, self.by, base_r, visibility)
 	end
-	local underlay_opacity = {main = visibility * 0.3, border = visibility}
-	ass:icon(mute_rect.ax + width_half, mute_rect.ay + height_half, icon_size, 'volume_up',
-		{border = options.text_border * state.scale, opacity = underlay_opacity, align = 5}
-	)
-	ass:icon(mute_rect.ax + width_half - horizontal_shift, mute_rect.ay + height_half, icon_size, icon_name,
-		{opacity = visibility, align = 5}
-	)
+
+	local target_col = state.mute and config.color.error or fg
+	local fill_col = uosc_lerp_bgr(bg, target_col, accent_t)
+	local icon_col = uosc_lerp_bgr(bgt, fgt, accent_t)
+	local fill_op = config.opacity.slider + (1 - config.opacity.slider) * accent_t
+	local border_op = visibility * 0.45 * (1 - accent_t)
+	ass:rect(dax, day, dbx, dby, {
+		color = fill_col,
+		radius = base_r,
+		border = border_op > 0.02 and 1 or 0,
+		border_color = config.color.window_border,
+		opacity = border_op > 0.02
+			and {primary = visibility * fill_op, border = border_op}
+			or (visibility * fill_op),
+	})
+
+	local icon_name = (state.mute or state.volume <= 0) and 'volume_off'
+		or (state.volume <= 60 and 'volume_down' or 'volume_up')
+	ass:icon(cx, cy, round((self.bx - self.ax) * (0.52 + 0.06 * mh)), icon_name, {
+		color = icon_col,
+		opacity = visibility,
+		align = 5,
+	})
 	return ass
 end
 

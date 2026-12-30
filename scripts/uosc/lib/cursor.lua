@@ -69,9 +69,168 @@ local cursor = {
 
 cursor.autohide_timer = mp.add_timeout(1, function() cursor:autohide() end)
 cursor.autohide_timer:kill()
-mp.observe_property('cursor-autohide', 'number', function(_, val)
-	cursor.autohide_timer.timeout = (val or 1000) / 1000
+cursor._saved_autohide = mp.get_property('cursor-autohide') or '1000'
+cursor._setting_autohide = false
+cursor.pointer_active = false
+cursor.pointer_last_x = nil
+cursor.pointer_last_y = nil
+cursor._pointer_data = nil
+cursor._pointer_overlay_id = 63
+
+-- Dynamically load the system Xcursor 'pointer' (hand2) bitmap (e.g. Bibata-Material-Ryoku)
+-- and stage its raw BGRA slice in /tmp so overlay-add renders the exact native pointer hand
+-- above uosc UI elements with zero risk if update-colors.sh regenerates the theme on disk.
+local function u32le(str, pos)
+	local b1, b2, b3, b4 = str:byte(pos, pos + 3)
+	if not b4 then return nil end
+	return b1 + b2 * 256 + b3 * 65536 + b4 * 16777216
+end
+
+function cursor:load_system_pointer()
+	local home = os.getenv('HOME') or ''
+	local theme = os.getenv('XCURSOR_THEME') or 'Bibata-Material-Ryoku'
+	local wanted_size = tonumber(os.getenv('XCURSOR_SIZE')) or 24
+	local search_dirs = {
+		home .. '/.local/share/icons/' .. theme .. '/cursors',
+		home .. '/.icons/' .. theme .. '/cursors',
+		'/run/current-system/sw/share/icons/' .. theme .. '/cursors',
+		'/usr/share/icons/' .. theme .. '/cursors',
+	}
+	local names = {'pointer', 'hand2', 'hand1'}
+	local raw, src_path
+	for _, dir in ipairs(search_dirs) do
+		for _, name in ipairs(names) do
+			local p = dir .. '/' .. name
+			local f = io.open(p, 'rb')
+			if f then
+				raw = f:read('*a')
+				f:close()
+				if raw and #raw > 32 and raw:sub(1, 4) == 'Xcur' then
+					src_path = p
+					break
+				end
+				raw = nil
+			end
+		end
+		if raw then break end
+	end
+	if not raw then return end
+
+	local hdr_size = u32le(raw, 5)
+	local ntoc = u32le(raw, 13)
+	if not hdr_size or not ntoc then return end
+
+	local best = nil
+	local best_diff = math.huge
+	local off = hdr_size + 1
+	for _ = 1, ntoc do
+		local ctype = u32le(raw, off)
+		local subtype = u32le(raw, off + 4)
+		local pos = u32le(raw, off + 8)
+		off = off + 12
+		if ctype == 0xfffd0002 and pos then -- XCURSOR_IMAGE_TYPE
+			local p1 = pos + 1
+			local w = u32le(raw, p1 + 16)
+			local h = u32le(raw, p1 + 20)
+			local xhot = u32le(raw, p1 + 24)
+			local yhot = u32le(raw, p1 + 28)
+			local pix_start = p1 + 36
+			local byte_len = w and h and (w * h * 4) or 0
+			if w and h and w > 0 and h > 0 and pix_start + byte_len - 1 <= #raw then
+				local diff = math.abs((subtype or w) - wanted_size)
+				if diff < best_diff then
+					best_diff = diff
+					best = {
+						w = w, h = h, xhot = xhot or 0, yhot = yhot or 0,
+						pix_start = pix_start, byte_len = byte_len, src_path = src_path,
+					}
+				end
+			end
+		end
+	end
+	if not best then return end
+
+	local pid = mp.get_property_number('pid') or math.floor(mp.get_time() * 1000)
+	local tmp_path = string.format('/tmp/mpv_uosc_pointer_%d.bgra', pid)
+	local out = io.open(tmp_path, 'wb')
+	if not out then return end
+	out:write(raw:sub(best.pix_start, best.pix_start + best.byte_len - 1))
+	out:close()
+
+	self._pointer_data = {
+		w = best.w,
+		h = best.h,
+		xhot = best.xhot,
+		yhot = best.yhot,
+		tmp_path = tmp_path,
+	}
+end
+
+-- rem-nixos: keep native Wayland cursor (avoid 24fps overlay-add software pointer lag)
+-- cursor:load_system_pointer()
+mp.register_event('shutdown', function()
+	if cursor.pointer_active then
+		mp.command_native({'overlay-remove', cursor._pointer_overlay_id})
+	end
+	if cursor._pointer_data and cursor._pointer_data.tmp_path then
+		os.remove(cursor._pointer_data.tmp_path)
+	end
 end)
+
+mp.observe_property('cursor-autohide', 'string', function(_, val)
+	if cursor._setting_autohide then return end
+	if val and val ~= 'always' then
+		cursor._saved_autohide = val
+	end
+	local num = tonumber(val)
+	cursor.autohide_timer.timeout = (num or 1000) / 1000
+end)
+
+function cursor:is_over_clickable()
+	if self.hidden or self.disabled or self.x == math.huge or self.y == math.huge then return false end
+	if Elements and Elements.menu and Elements.menu.enabled and Elements.menu.pointer_hovered then
+		return true
+	end
+	for i = #self.zones, 1, -1 do
+		local zone = self.zones[i]
+		if (zone.event == 'primary_click' or zone.event == 'primary_down')
+			and zone.hitbox ~= display
+			and self:collides_with(zone.hitbox) then
+			return true
+		end
+	end
+	return false
+end
+
+function cursor:update_pointer()
+	local ptr = self._pointer_data
+	if not ptr then return end
+	local want_pointer = self:is_over_clickable()
+	if want_pointer then
+		if not self.pointer_active then
+			self.pointer_active = true
+			self._setting_autohide = true
+			mp.set_property('cursor-autohide', 'always')
+			self._setting_autohide = false
+		end
+		local px = math.floor(self.x - ptr.xhot + 0.5)
+		local py = math.floor(self.y - ptr.yhot + 0.5)
+		if px ~= self.pointer_last_x or py ~= self.pointer_last_y then
+			self.pointer_last_x, self.pointer_last_y = px, py
+			mp.command_native_async({
+				'overlay-add', self._pointer_overlay_id, px, py,
+				ptr.tmp_path, 0, 'bgra', ptr.w, ptr.h, ptr.w * 4,
+			}, function() end)
+		end
+	elseif self.pointer_active then
+		self.pointer_active = false
+		self.pointer_last_x, self.pointer_last_y = nil, nil
+		mp.command_native_async({'overlay-remove', self._pointer_overlay_id}, function() end)
+		self._setting_autohide = true
+		mp.set_property('cursor-autohide', self._saved_autohide or '1000')
+		self._setting_autohide = false
+	end
+end
 
 cursor.distance_reset_timer = mp.add_timeout(0.2, function()
 	cursor.distance = 0
@@ -272,6 +431,8 @@ function cursor:decide_keybinds()
 			self:queue_autohide()
 		end
 	end
+
+	self:update_pointer()
 end
 
 function cursor:_find_history_sample()
@@ -368,11 +529,15 @@ function cursor:move(x, y)
 	end
 
 	self:trigger('move')
+	self:update_pointer()
 
 	request_render()
 end
 
-function cursor:leave() self:move(math.huge, math.huge) end
+function cursor:leave()
+	self:move(math.huge, math.huge)
+	self:update_pointer()
+end
 
 function cursor:is_autohide_allowed()
 	return options.autohide and (not self.autohide_fs_only or state.fullscreen)

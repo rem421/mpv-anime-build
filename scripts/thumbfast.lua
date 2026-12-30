@@ -592,8 +592,15 @@ local function run(command)
     end
 end
 
+-- rem-nixos: throttle overlay-add reposition calls to ~30 Hz (prevents vo=gpu-next/Vulkan cursor lag)
+local draw_min_interval = 1/30
+local last_draw_time = 0
+local draw_timer = nil
+
 local function draw(w, h, script)
+    if draw_timer then draw_timer:kill() end
     if not w or not show_thumbnail then return end
+    last_draw_time = mp.get_time()
     if x ~= nil then
         local scale_w, scale_h = options.scale_factor ~= 1 and (w * options.scale_factor) or nil, options.scale_factor ~= 1 and (h * options.scale_factor) or nil
         if pre_0_30_0 then
@@ -715,6 +722,8 @@ file_timer:kill()
 local function clear()
     file_timer:kill()
     seek_timer:kill()
+    if draw_timer then draw_timer:kill() end
+    last_draw_time = 0
     if options.quit_after_inactivity > 0 then
         if show_thumbnail or activity_timer:is_enabled() then
             activity_timer:kill()
@@ -762,9 +771,25 @@ local function thumb(time, r_x, r_y, script)
 
     script_name = script
     if last_x ~= x or last_y ~= y or not show_thumbnail then
+        local first_show = not show_thumbnail
         show_thumbnail = true
         last_x, last_y = x, y
-        draw(real_w, real_h, script)
+        local now = mp.get_time()
+        local elapsed = now - last_draw_time
+        if first_show or elapsed >= draw_min_interval then
+            draw(real_w, real_h, script)
+        elseif real_w then
+            if not draw_timer then
+                draw_timer = mp.add_timeout(draw_min_interval, function()
+                    draw(real_w, real_h, script_name)
+                end)
+                draw_timer:kill()
+            end
+            if not draw_timer:is_enabled() then
+                draw_timer.timeout = math.max(0.005, draw_min_interval - elapsed)
+                draw_timer:resume()
+            end
+        end
     end
 
     if options.quit_after_inactivity > 0 then

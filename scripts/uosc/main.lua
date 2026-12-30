@@ -288,7 +288,7 @@ config = {
 	open_subtitles_agent = 'uosc v' .. uosc_version,
 	-- sets max rendering frequency in case the
 	-- native rendering frequency could not be detected
-	render_delay = 1 / 60,
+	render_delay = 1 / 120,
 	font = mp.get_property('options/osd-font'),
 	osd_margin_x = mp.get_property('osd-margin-x'),
 	osd_margin_y = mp.get_property('osd-margin-y'),
@@ -1026,12 +1026,31 @@ function create_default_menu_items()
                     items = {
                         { title = 'Mode Ani4Kv2 (ArtCNN)', value = 'script-message anime4k-mode Ani4Kv2', active = get_anime_state("a4k_mode_ani4kv2") },
                         { title = 'Mode AniSD (ArtCNN)', value = 'script-message anime4k-mode AniSD', active = get_anime_state("a4k_mode_anisd") },
+                        { title = 'Mode ArtCNN C4F32 DN (Denoise)', value = 'script-message anime4k-mode ArtCNN_DN', active = get_anime_state("a4k_mode_artcnn_dn") },
+                        { title = 'Mode ArtCNN C4F32 (Clean)', value = 'script-message anime4k-mode ArtCNN', active = get_anime_state("a4k_mode_artcnn") },
                         { title = label_a,  value = 'script-message anime4k-mode A', active = get_anime_state("a4k_mode_a") },
                         { title = label_b,  value = 'script-message anime4k-mode B', active = get_anime_state("a4k_mode_b") },
                         { title = label_c,  value = 'script-message anime4k-mode C', active = get_anime_state("a4k_mode_c") },
                         { title = label_aa, value = 'script-message anime4k-mode AA', active = get_anime_state("a4k_mode_aa") },
                         { title = label_bb, value = 'script-message anime4k-mode BB', active = get_anime_state("a4k_mode_bb") },
                         { title = label_ca, value = 'script-message anime4k-mode CA', active = get_anime_state("a4k_mode_ca") },
+                    }
+                },
+
+                -- 2b. TensorRT AI (VapourSynth + vs-mlrt)
+                {
+                    title = 'TensorRT AI (VapourSynth)',
+                    icon = 'memory',
+                    muted = not get_anime_state("trt_available"),
+                    hint = (not get_anime_state("trt_available")) and 'Runtime unavailable' or (anime_cache["trt_preset_short"] or 'OFF'),
+                    items = {
+                        { title = 'OFF (Powrót do GLSL)', hint = 'Alt+0', value = 'script-message trt-upscale-off', active = not get_anime_state("trt_active") },
+                        { title = 'AnimeJaNai HD V3.1 SPANF3 (Perf)', hint = 'Alt+1 • 1080p→4K', value = 'script-message trt-upscale-set animejanai-hd-perf', active = (anime_cache["trt_preset"] == "animejanai-hd-perf") },
+                        { title = 'AnimeJaNai HD V3.1 SPANF3 (Bal)',  hint = 'Alt+2 • 720p/1080p', value = 'script-message trt-upscale-set animejanai-hd-bal', active = (anime_cache["trt_preset"] == "animejanai-hd-bal") },
+                        { title = 'AnimeJaNai SD Compact',            hint = 'Alt+3 • 480p fast', value = 'script-message trt-upscale-set animejanai-sd-compact', active = (anime_cache["trt_preset"] == "animejanai-sd-compact") },
+                        { title = 'AniSD SPAN (Anti-Compression)',    hint = 'Alt+4 • 480p bal', value = 'script-message trt-upscale-set anisd-span', active = (anime_cache["trt_preset"] == "anisd-span") },
+                        { title = 'AniSD RealPLKSR (Max Detail)',     hint = 'Alt+5 • 480p lines', value = 'script-message trt-upscale-set anisd-realplksr', active = (anime_cache["trt_preset"] == "anisd-realplksr") },
+                        { title = 'ArtCNN R8F64 (ResNet Luma)',       hint = 'Alt+6 • 2x faithful', value = 'script-message trt-upscale-set artcnn-r8f64', active = (anime_cache["trt_preset"] == "artcnn-r8f64") },
                     }
                 },
 
@@ -1086,6 +1105,29 @@ function create_default_menu_items()
                              active = get_anime_state("line_thinner_enabled"),
                              -- Dims the text if the parent Fidelity mode is not active
                              muted = not (get_anime_state("is_anime_context") and not get_anime_state("fidelity_active"))
+                         },
+
+                         {
+                             title = "Slim Shader Chain (Cool GPU): " .. (get_anime_state("slim_shaders_enabled") and "ON" or "OFF"),
+                             value = "script-message toggle-slim-shaders",
+                             active = get_anime_state("slim_shaders_enabled"),
+                             muted = not get_anime_state("shaders_enabled"),
+                             hint = not get_anime_state("shaders_enabled") and "Locked (Master OFF)" or "Skips Krig/SSim"
+                         },
+
+                         {
+                             title = "Film Grain: " .. (({ off = "OFF", subtle = "Subtle", medium = "Medium", strong = "Strong" })[get_anime_state("film_grain_mode") or "off"] or "OFF"),
+                             value = "script-message cycle-film-grain",
+                             active = (get_anime_state("film_grain_mode") or "off") ~= "off",
+                             muted = not get_anime_state("shaders_enabled"),
+                             hint = not get_anime_state("shaders_enabled") and "Locked (Master OFF)" or "Post-Upscale"
+                         },
+
+                         {
+                             title = "UI Backdrop Blur: " .. (get_anime_state("ui_blur_enabled") and "ON" or "OFF"),
+                             value = "script-message toggle-ui-blur",
+                             active = get_anime_state("ui_blur_enabled"),
+                             hint = "Frosted Glass"
                          },
 						 
 		-- [v2.2] FSRCNNX Swapper (Main Menu Version)
@@ -1511,7 +1553,8 @@ function load_file_index_in_current_directory(index)
 end
 
 function update_render_delay(name, fps)
-	if fps then state.render_delay = 1 / fps end
+	-- Cap UI overlay redraws to 120 FPS (or display Hz if lower)
+	if fps then state.render_delay = math.max(1 / 120, 1 / fps) end
 end
 
 function observe_display_fps(name, fps)

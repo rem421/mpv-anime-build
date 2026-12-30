@@ -12,3 +12,9 @@ script-opts/*
 vs-plugins/
 icc-cache/
 mpv-livetweet.lua
+cache/
+screenshots/
+uosc_history.json
+track-selector-overrides.json
+ytdl/
+shaders/ambient_baked_*.glsl

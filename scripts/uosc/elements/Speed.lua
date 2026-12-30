@@ -104,10 +104,12 @@ function Speed:handle_wheel_up() mp.set_property_native('speed', self:speed_step
 function Speed:handle_wheel_down() mp.set_property_native('speed', self:speed_step(state.speed, false)) end
 
 function Speed:render()
-	local visibility = self:get_visibility()
-	local opacity = self.dragging and 1 or visibility
+	local raw_vis = self.dragging and 1 or self:get_visibility()
+	local dock = uosc_get_dock_spring(raw_vis)
+	local s = dock.val
+	local opacity = clamp(0, s * 1.45, 1)
 
-	if opacity <= 0 then return end
+	if opacity <= 0.005 then return end
 
 	cursor:zone('primary_down', self, function()
 		self:handle_cursor_down()
@@ -118,10 +120,29 @@ function Speed:render()
 	cursor:zone('wheel_up', self, function() self:handle_wheel_up() end)
 
 	local ass = assdraw.ass_new()
+	local appear = (s - 1) * 5.5 * state.scale
+	local is_hover = self.proximity_raw <= 0 or self.dragging
+	local h = uosc_animate(self._hover_t, is_hover and 1 or 0, 22)
+	self._hover_t = h
 
-	-- Background
-	ass:rect(self.ax, self.ay, self.bx, self.by, {
-		color = bg, radius = state.radius, opacity = opacity * config.opacity.speed,
+	-- Background (steady blur rect activates right as pill pops in)
+	if s >= 0.55 then
+		add_blur_rect(self.ax, self.ay, self.bx, self.by, state.radius, opacity)
+	end
+	if h > 0.05 then
+		local g = 1.8 * h * state.scale
+		ass:rect(self.ax - appear - g, self.ay - appear - g, self.bx + appear + g, self.by + appear + g, {
+			color = fg,
+			radius = state.radius + g,
+			opacity = opacity * 0.14 * h,
+		})
+	end
+	ass:rect(self.ax - appear, self.ay - appear, self.bx + appear, self.by + appear, {
+		color = bg,
+		radius = state.radius,
+		border = 1,
+		border_color = uosc_lerp_bgr(config.color.window_border, fg, h * 0.85),
+		opacity = {primary = opacity * config.opacity.speed, border = opacity * (0.45 + 0.45 * h)},
 	})
 
 	-- Coordinates

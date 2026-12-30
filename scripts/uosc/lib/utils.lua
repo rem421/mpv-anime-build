@@ -1007,11 +1007,278 @@ end
 
 --[[ RENDERING ]]
 
+-- Shared zero-idle 60 FPS Material 3 Expressive animation engine
+local uosc_anim_needs_tick = false
+local uosc_anim_last_time = nil
+local uosc_anim_dt = 1 / 60
+local uosc_anim_timer
+uosc_anim_timer = mp.add_periodic_timer(1 / 60, function()
+	if not uosc_anim_needs_tick then
+		uosc_anim_timer:stop()
+		uosc_anim_last_time = nil
+		return
+	end
+	uosc_anim_needs_tick = false
+	request_render()
+end)
+uosc_anim_timer:stop()
+
+function uosc_lerp_bgr(c1, c2, t)
+	if t <= 0.001 or not c2 then return c1 end
+	if t >= 0.999 or not c1 then return c2 end
+	local b1 = tonumber(c1:sub(1, 2), 16) or 0
+	local g1 = tonumber(c1:sub(3, 4), 16) or 0
+	local r1 = tonumber(c1:sub(5, 6), 16) or 0
+	local b2 = tonumber(c2:sub(1, 2), 16) or 0
+	local g2 = tonumber(c2:sub(3, 4), 16) or 0
+	local r2 = tonumber(c2:sub(5, 6), 16) or 0
+	return string.format('%02x%02x%02x',
+		round(b1 + (b2 - b1) * t),
+		round(g1 + (g2 - g1) * t),
+		round(r1 + (r2 - r1) * t)
+	)
+end
+
+function uosc_animate(current, target, rate, snap)
+	if current == nil then return target end
+	local eps = snap or 0.004
+	if math.abs(target - current) <= eps then return target end
+	local next_val = current + (target - current) * (1 - math.exp(-(rate or 16) * uosc_anim_dt))
+	if math.abs(target - next_val) <= eps then return target end
+	uosc_anim_needs_tick = true
+	if not uosc_anim_timer:is_enabled() then
+		uosc_anim_last_time = mp.get_time()
+		uosc_anim_timer:resume()
+	end
+	return next_val
+end
+
+-- Dedicated static OSD layer (z=1999, below uosc z=2000) for Gaussian scrims.
+-- Because it is separate from the animated timeline OSD, libass NEVER re-rasterizes
+-- the full-width Gaussian blur while the squiggly wave or hover states animate!
+local uosc_scrim_osd = mp.create_osd_overlay('ass-events')
+uosc_scrim_osd.z = 1999
+uosc_scrim_ass = nil
+
+-- Silky zero-banding Gaussian-feathered gradient scrim via libass \blur (rendered on static layer)
+function uosc_draw_scrim(ass, ax, ay, bx, by, blur_px, color, opacity)
+	if not opacity or opacity <= 0.005 then return end
+	local target_ass = uosc_scrim_ass or ass
+	-- Quantize opacity to 16 steps so fade-in/out stays smooth without needless blur re-rasterization
+	local q_op = round(clamp(0, opacity, 1) * 16) / 16
+	if q_op <= 0 then return end
+	target_ass:new_event()
+	target_ass:append(string.format(
+		'{\\pos(0,0)\\rDefault\\an7\\blur%.0f\\bord0\\1c&H%s\\1a&H%X&}',
+		blur_px, color or '000000', opacity_to_alpha(q_op)
+	))
+	target_ass:draw_start()
+	target_ass:rect_cw(round(ax), round(ay), round(bx), round(by))
+	target_ass:draw_stop()
+end
+
+-- 2nd-order Ryoku spring integrator (snappy & juicy overshoot pop on enter, crisp tuck on exit)
+function uosc_spring(spring_state, target, stiffness_in, damping_in, stiffness_out, damping_out, settle_eps)
+	if not spring_state then
+		spring_state = {val = target, vel = 0, settled = true}
+	end
+	local eps = settle_eps or 0.002
+	local vel_eps = eps * 7.5
+	local val, vel = spring_state.val, spring_state.vel
+	if math.abs(target - val) < eps and math.abs(vel) < vel_eps then
+		spring_state.val = target
+		spring_state.vel = 0
+		spring_state.settled = true
+		return spring_state
+	end
+	-- High-frequency juicy overshoot when entering, snappy tight tuck when exiting
+	local k = (target > 0.5) and (stiffness_in or 620) or (stiffness_out or 540)
+	local c = (target > 0.5) and (damping_in or 26) or (damping_out or 40)
+	local dt = uosc_anim_dt
+	-- Semi-implicit Euler in 3 substeps for rock-solid stability even with high-stiffness springs
+	local h = dt / 3
+	for _ = 1, 3 do
+		local acc = k * (target - val) - c * vel
+		vel = vel + acc * h
+		val = val + vel * h
+	end
+	if math.abs(target - val) < eps and math.abs(vel) < vel_eps then
+		val, vel = target, 0
+		spring_state.settled = true
+	else
+		spring_state.settled = false
+		uosc_anim_needs_tick = true
+		if not uosc_anim_timer:is_enabled() then
+			uosc_anim_last_time = mp.get_time()
+			uosc_anim_timer:resume()
+		end
+	end
+	spring_state.val = val
+	spring_state.vel = vel
+	return spring_state
+end
+
+-- Shared spring state for the unified bottom dock (Timeline + Controls + Speed)
+local uosc_dock_spring_state = {val = 0, vel = 0, settled = true}
+local uosc_dock_spring_frame = -1
+local uosc_render_frame_id = 0
+
+function uosc_get_dock_spring(raw_vis)
+	if uosc_dock_spring_frame ~= uosc_render_frame_id then
+		uosc_dock_spring_frame = uosc_render_frame_id
+		local curtain_open = Elements.curtain and Elements.curtain.opacity > 0.01
+		local target = (not curtain_open and raw_vis > 0.12) and 1 or 0
+		uosc_dock_spring_state = uosc_spring(uosc_dock_spring_state, target, 620, 26)
+	end
+	return uosc_dock_spring_state
+end
+
+local UOSC_BLUR_MAX_RECTS = 36
+local last_blur_signature = nil
+local last_blur_count = 0
+local pending_blur_rects = nil
+local pending_blur_sig = nil
+uosc_blur_rects = {}
+
+function add_blur_rect(ax, ay, bx, by, radius, opacity)
+	if not ax or not ay or not bx or not by then return end
+	if bx <= ax or by <= ay then return end
+	-- Only blur once the tile is nearly opaque (>= 0.80) so no naked blur box leaks during fade-in/out
+	if (opacity or 1) < 0.80 then return end
+	if #uosc_blur_rects >= UOSC_BLUR_MAX_RECTS then return end
+	uosc_blur_rects[#uosc_blur_rects + 1] = {
+		ax = round(ax), ay = round(ay), bx = round(bx), by = round(by),
+		rad = round(radius or 0),
+	}
+end
+
+local function apply_uosc_backdrop_blur(rects, sig)
+	if sig == last_blur_signature then return end
+	if display.width <= 0 or display.height <= 0 then return end
+	last_blur_signature = sig
+	last_blur_count = #rects
+
+	local count = #rects
+	local inv_w, inv_h = 1 / display.width, 1 / display.height
+	local opts = mp.get_property_native('glsl-shader-opts') or {}
+
+	-- Clear old uosc keys cleanly
+	for k in pairs(opts) do
+		if k:sub(1, 5) == 'uosc_' then opts[k] = nil end
+	end
+
+	if count == 0 then
+		opts['uosc_blur_on'] = '0'
+		opts['uosc_rect_count'] = '0'
+	else
+		local bb_ax, bb_ay, bb_bx, bb_by = 1.0, 1.0, 0.0, 0.0
+		opts['uosc_blur_on'] = '1'
+		opts['uosc_rect_count'] = tostring(count)
+		for i = 0, count - 1 do
+			local prefix = 'uosc_r' .. i .. '_'
+			local r = rects[i + 1]
+			local ax = math.max(0, math.min(1, r.ax * inv_w))
+			local ay = math.max(0, math.min(1, r.ay * inv_h))
+			local bx = math.max(0, math.min(1, r.bx * inv_w))
+			local by = math.max(0, math.min(1, r.by * inv_h))
+			bb_ax = math.min(bb_ax, ax)
+			bb_ay = math.min(bb_ay, ay)
+			bb_bx = math.max(bb_bx, bx)
+			bb_by = math.max(bb_by, by)
+			opts[prefix .. 'ax'] = string.format('%.4f', ax)
+			opts[prefix .. 'ay'] = string.format('%.4f', ay)
+			opts[prefix .. 'bx'] = string.format('%.4f', bx)
+			opts[prefix .. 'by'] = string.format('%.4f', by)
+			opts[prefix .. 'rad'] = string.format('%.4f', r.rad * inv_h)
+		end
+		opts['uosc_bb_ax'] = string.format('%.4f', math.max(0, bb_ax - 0.005))
+		opts['uosc_bb_ay'] = string.format('%.4f', math.max(0, bb_ay - 0.005))
+		opts['uosc_bb_bx'] = string.format('%.4f', math.min(1, bb_bx + 0.005))
+		opts['uosc_bb_by'] = string.format('%.4f', math.min(1, bb_by + 0.005))
+	end
+
+	mp.set_property_native('glsl-shader-opts', opts)
+end
+
+local blur_sync_timer = mp.add_timeout(0.06, function()
+	if pending_blur_rects and pending_blur_sig then
+		apply_uosc_backdrop_blur(pending_blur_rects, pending_blur_sig)
+	end
+end)
+blur_sync_timer:kill()
+
+local function sync_uosc_backdrop_blur()
+	if display.width <= 0 or display.height <= 0 then return end
+	local count = #uosc_blur_rects
+	local parts = {tostring(count)}
+	for i = 1, count do
+		local r = uosc_blur_rects[i]
+		parts[#parts + 1] = string.format('%d,%d,%d,%d,%d', r.ax, r.ay, r.bx, r.by, r.rad)
+	end
+	local sig = table.concat(parts, '|')
+	if sig == last_blur_signature then
+		blur_sync_timer:kill()
+		return
+	end
+
+	-- Apply immediately whenever UI appears, disappears, or changes element count (zero stale ghost box)
+	if count == 0 or count ~= last_blur_count or last_blur_signature == nil then
+		blur_sync_timer:kill()
+		apply_uosc_backdrop_blur(uosc_blur_rects, sig)
+	else
+		pending_blur_rects = uosc_blur_rects
+		pending_blur_sig = sig
+		blur_sync_timer:kill()
+		blur_sync_timer:resume()
+	end
+end
+
+local sub_bar_hid_main = false
+local sub_bar_hid_secondary = false
+
+local function sync_subtitle_autohide()
+	local bottom_bar_visible = false
+	if Elements.curtain.opacity <= 0.01 then
+		local controls = Elements.controls
+		local timeline = Elements.timeline
+		if (controls and controls.enabled and controls:get_visibility() > 0.25)
+			or (timeline and timeline.enabled and timeline:get_visibility() > 0.25) then
+			bottom_bar_visible = true
+		end
+	end
+
+	if bottom_bar_visible then
+		if not sub_bar_hid_main and mp.get_property_bool('sub-visibility') then
+			sub_bar_hid_main = true
+			mp.set_property_bool('sub-visibility', false)
+		end
+		if not sub_bar_hid_secondary and mp.get_property_bool('secondary-sub-visibility') then
+			sub_bar_hid_secondary = true
+			mp.set_property_bool('secondary-sub-visibility', false)
+		end
+	else
+		if sub_bar_hid_main then
+			sub_bar_hid_main = false
+			mp.set_property_bool('sub-visibility', true)
+		end
+		if sub_bar_hid_secondary then
+			sub_bar_hid_secondary = false
+			mp.set_property_bool('secondary-sub-visibility', true)
+		end
+	end
+end
+
 function render()
 	if not display.initialized then return end
-	state.render_last_time = mp.get_time()
+	local now = mp.get_time()
+	uosc_anim_dt = uosc_anim_last_time and math.min(0.05, math.max(0.001, now - uosc_anim_last_time)) or (1 / 60)
+	uosc_anim_last_time = now
+	uosc_render_frame_id = uosc_render_frame_id + 1
+	state.render_last_time = now
 
 	cursor:clear_zones()
+	uosc_blur_rects = {}
+	uosc_scrim_ass = assdraw.ass_new()
 
 	-- Actual rendering
 	local ass = assdraw.ass_new()
@@ -1048,7 +1315,18 @@ function render()
 		end
 	end
 
+	sync_uosc_backdrop_blur()
+	sync_subtitle_autohide()
+
 	cursor:decide_keybinds()
+
+	-- Submit static scrim layer ONLY when scrim opacity/layout actually changes (0 ms CPU while wave animates!)
+	if uosc_scrim_osd.res_x ~= display.width or uosc_scrim_osd.res_y ~= display.height or uosc_scrim_osd.data ~= uosc_scrim_ass.text then
+		uosc_scrim_osd.res_x = display.width
+		uosc_scrim_osd.res_y = display.height
+		uosc_scrim_osd.data = uosc_scrim_ass.text
+		uosc_scrim_osd:update()
+	end
 
 	-- submit
 	if osd.res_x == display.width and osd.res_y == display.height and osd.data == ass.text then

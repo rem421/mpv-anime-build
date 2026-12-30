@@ -19,11 +19,13 @@ local Controls = class(Element)
 
 function Controls:new() return Class.new(self) --[[@as Controls]] end
 function Controls:init()
-	Element.init(self, 'controls', {render_order = 6})
+	Element.init(self, 'controls', {render_order = 5.5})
 	---@type ControlItem[] All control elements serialized from `options.controls`.
 	self.controls = {}
 	---@type ControlItem[] Only controls that match current dispositions.
 	self.layout = {}
+	---@type {ax: number, ay: number, bx: number, by: number}[]
+	self.pill_groups = {}
 
 	self:init_options()
 end
@@ -42,21 +44,21 @@ function Controls:init_options()
 		audio = 'command:graphic_eq:script-binding uosc/audio#audio>1?' .. t('Audio'),
 		['audio-device'] = 'command:speaker:script-binding uosc/audio-device?' .. t('Audio device'),
 		video = 'command:theaters:script-binding uosc/video#video>1?' .. t('Video'),
-		playlist = 'command:list_alt:script-binding uosc/playlist?' .. t('Playlist'),
+		playlist = 'command:playlist_play:script-binding uosc/playlist?' .. t('Playlist'),
 		chapters = 'command:bookmark:script-binding uosc/chapters#chapters>0?' .. t('Chapters'),
 		['editions'] = 'command:bookmarks:script-binding uosc/editions#editions>1?' .. t('Editions'),
 		['stream-quality'] = 'command:high_quality:script-binding uosc/stream-quality?' .. t('Stream quality'),
 		['open-file'] = 'command:file_open:script-binding uosc/open-file?' .. t('Open file'),
 		['items'] = 'command:list_alt:script-binding uosc/items?' .. t('Playlist/Files'),
-		prev = 'command:arrow_back_ios:script-binding uosc/prev?' .. t('Previous'),
-		next = 'command:arrow_forward_ios:script-binding uosc/next?' .. t('Next'),
+		prev = 'command:skip_previous:script-binding uosc/prev?' .. t('Previous'),
+		next = 'command:skip_next:script-binding uosc/next?' .. t('Next'),
 		first = 'command:first_page:script-binding uosc/first?' .. t('First'),
 		last = 'command:last_page:script-binding uosc/last?' .. t('Last'),
 		['loop-playlist'] = 'cycle:repeat:loop-playlist:no/inf!?' .. t('Loop playlist'),
 		['loop-file'] = 'cycle:repeat_one:loop-file:no/inf!?' .. t('Loop file'),
 		shuffle = 'toggle:shuffle:shuffle?' .. t('Shuffle'),
 		autoload = 'toggle:hdr_auto:autoload@uosc?' .. t('Autoload'),
-		fullscreen = 'cycle:crop_free:fullscreen:no/yes=fullscreen_exit!?' .. t('Fullscreen'),
+		fullscreen = 'cycle:fullscreen:fullscreen:no/yes=fullscreen_exit!?' .. t('Fullscreen'),
 	}
 
 	-- Parse out disposition/config pairs
@@ -136,7 +138,7 @@ function Controls:init_options()
 				))
 			else
 				local element = Button:new('control_' .. i, {
-					render_order = self.render_order,
+					render_order = 6,
 					icon = params[1],
 					anchor_id = 'controls',
 					on_click = function() mp.command(params[2]) end,
@@ -168,13 +170,19 @@ function Controls:init_options()
 				end
 
 				local element = CycleButton:new('control_' .. i, {
-					render_order = self.render_order,
+					render_order = 6,
 					prop = params[2],
 					anchor_id = 'controls',
 					states = states,
 					tooltip = tooltip,
 				})
-				table_assign(control, {element = element, sizing = 'static', scale = 1, ratio = 1})
+				table_assign(control, {
+					element = element,
+					sizing = 'static',
+					scale = 1,
+					ratio = 1,
+					is_hero = (item.config == 'play-pause'),
+				})
 				if badge then self:register_badge_updater(badge, element) end
 			end
 		elseif kind == 'button' then
@@ -185,7 +193,7 @@ function Controls:init_options()
 			else
 				local element = ManagedButton:new('control_' .. i, {
 					name = params[1],
-					render_order = self.render_order,
+					render_order = 6,
 					anchor_id = 'controls',
 					on_hide = function() self:reflow() end,
 				})
@@ -193,7 +201,7 @@ function Controls:init_options()
 			end
 		elseif kind == 'speed' then
 			if not Elements.speed then
-				local element = Speed:new({anchor_id = 'controls', render_order = self.render_order})
+				local element = Speed:new({anchor_id = 'controls', render_order = 6})
 				local scale = tonumber(params[1]) or 1.3
 				table_assign(control, {
 					element = element, sizing = 'dynamic', scale = scale, ratio = 3.5, ratio_min = 2,
@@ -294,8 +302,8 @@ function Controls:register_badge_updater(badge, element)
 end
 
 function Controls:get_visibility()
-	return Elements:v('speed', 'dragging') and 1 or Elements:maybe('timeline', 'get_is_hovered')
-		and -1 or Element.get_visibility(self)
+	return Elements:v('speed', 'dragging') and 1
+		or math.max(Element.get_visibility(self), Elements:v('timeline', 'is_hovered') and 1 or 0)
 end
 
 function Controls:update_dimensions()
@@ -303,11 +311,15 @@ function Controls:update_dimensions()
 	local size = round(options.controls_size * state.scale)
 	local spacing = round(options.controls_spacing * state.scale)
 	local margin = round(options.controls_margin * state.scale)
+	local bottom_pad = round(18 * state.scale)
+	local tile_inset_x = round(2 * state.scale)
+	local pill_pad_x = round(2 * state.scale)
 
 	-- Disable when not enough space
 	local available_space = display.height - window_border * 2 - Elements:v('top_bar', 'size', 0)
 		- Elements:v('timeline', 'size', 0)
 	self.enabled = available_space > size + 10
+	self.pill_groups = {}
 
 	-- Reset hide/enabled flags
 	for c, control in ipairs(self.layout) do
@@ -317,10 +329,54 @@ function Controls:update_dimensions()
 
 	if not self.enabled then return end
 
-	-- Container
+	-- Ryoku bottom dock: 3 unified frosted-glass pills with nested matte squircle button tiles
 	self.bx = display.width - window_border - margin
-	self.by = Elements:v('timeline', 'ay', display.height - window_border) - margin
+	self.by = display.height - window_border - bottom_pad
 	self.ax, self.ay = window_border + margin, self.by - size
+
+	-- Count spaces to detect 3-pill layout (left pill, center transport pill, right pill)
+	local total_spaces = 0
+	for _, control in ipairs(self.layout) do
+		if control.sizing == 'space' then total_spaces = total_spaces + 1 end
+	end
+	local is_m3_three_zone = (total_spaces == 2)
+
+	-- Left & right sections use unified Ryoku outer pills with nested squircles; center Prev/Play/Next are standalone squircles (no outer pill)
+	local cur_sec = 1
+	for _, control in ipairs(self.layout) do
+		if control.sizing == 'space' then
+			cur_sec = cur_sec + 1
+		elseif control.element and control.sizing == 'static' then
+			control.scale = 1
+			if is_m3_three_zone and cur_sec == 2 then
+				if control.is_hero then
+					control.ratio = 1.15
+					control.element.pill_style = 'center_hero'
+				else
+					control.ratio = 0.96
+					control.element.pill_style = 'center_tile'
+				end
+			else
+				control.ratio = 0.96
+				control.element.pill_style = 'grouped'
+			end
+		end
+	end
+
+	local function spacing_after(c)
+		if c == #self.layout then return 0 end
+		local ctrl, nxt = self.layout[c], self.layout[c + 1]
+		if not ctrl or not nxt or ctrl.sizing == 'space' or nxt.sizing == 'space' then return 0 end
+		if ctrl.element and ctrl.element.pill_style == 'grouped'
+			and nxt.element and nxt.element.pill_style == 'grouped' then
+			-- 0 extra gap because each tile has symmetric 2px horizontal inset -> exact 4px uniform gap everywhere!
+			return 0
+		end
+		if ctrl.element and (ctrl.element.pill_style == 'center_tile' or ctrl.element.pill_style == 'center_hero') then
+			return round(6 * state.scale)
+		end
+		return spacing
+	end
 
 	-- Controls
 	local available_width, statics_width = self.bx - self.ax, 0
@@ -334,13 +390,14 @@ function Controls:update_dimensions()
 		elseif control.sizing == 'gap' then
 			gaps = gaps + control.scale * control.ratio
 		elseif control.sizing == 'static' then
-			local width = size * control.scale * control.ratio + (c ~= #self.layout and spacing or 0)
+			local sp = spacing_after(c)
+			local width = size * control.scale * control.ratio + sp
 			statics_width = statics_width + width
 			min_content_width = min_content_width + width
 		elseif control.sizing == 'dynamic' then
-			local spacing = (c ~= #self.layout and spacing or 0)
-			statics_width = statics_width + spacing
-			min_content_width = min_content_width + size * control.scale * control.ratio_min + spacing
+			local sp = spacing_after(c)
+			statics_width = statics_width + sp
+			min_content_width = min_content_width + size * control.scale * control.ratio_min + sp
 			max_dynamics_width = max_dynamics_width + size * control.scale * control.ratio
 			dynamic_units = dynamic_units + control.scale * control.ratio
 		end
@@ -356,13 +413,14 @@ function Controls:update_dimensions()
 			if control.sizing ~= 'gap' and control.sizing ~= 'space' then
 				control.hide = true
 				if control.element then control.element.enabled = false end
+				local sp = spacing_after(i)
 				if control.sizing == 'static' then
 					local width = size * control.scale * control.ratio
-					min_content_width = min_content_width - width - spacing
-					statics_width = statics_width - width - spacing
+					min_content_width = min_content_width - width - sp
+					statics_width = statics_width - width - sp
 				elseif control.sizing == 'dynamic' then
-					statics_width = statics_width - spacing
-					min_content_width = min_content_width - size * control.scale * control.ratio_min - spacing
+					statics_width = statics_width - sp
+					min_content_width = min_content_width - size * control.scale * control.ratio_min - sp
 					max_dynamics_width = max_dynamics_width - size * control.scale * control.ratio
 					dynamic_units = dynamic_units - control.scale * control.ratio
 				end
@@ -373,15 +431,15 @@ function Controls:update_dimensions()
 	end
 
 	-- Lay out the elements
-	local current_x = self.ax
-	local width_for_dynamics = available_width - statics_width
+	local current_x = self.ax + (is_m3_three_zone and pill_pad_x or 0)
+	local inner_avail = available_width - (is_m3_three_zone and pill_pad_x * 2 or 0)
+	local width_for_dynamics = inner_avail - statics_width
 	local empty_space_width = width_for_dynamics - max_dynamics_width
 	local width_for_gaps = math.min(empty_space_width, size * gaps)
 
-	-- Calculate per-space widths: if exactly 2 spaces, center content between them absolutely
+	-- Calculate per-space widths: if exactly 2 spaces, center middle transport pill absolutely
 	local space_widths = {}
 	if spaces == 2 then
-		-- Measure content width in each section: before space1, between spaces, after space2
 		local section = 1
 		local section_widths = {0, 0, 0}
 		for c, control in ipairs(self.layout) do
@@ -390,15 +448,16 @@ function Controls:update_dimensions()
 					section = section + 1
 				else
 					local w = 0
+					local sp = spacing_after(c)
 					if control.sizing == 'gap' then
 						if width_for_gaps > 0 then w = width_for_gaps * (control.ratio / gaps) end
 					elseif control.sizing == 'static' then
-						w = size * control.scale * control.ratio + (c ~= #self.layout and spacing or 0)
+						w = size * control.scale * control.ratio + sp
 					elseif control.sizing == 'dynamic' then
 						local height = size * control.scale
 						w = (max_dynamics_width < width_for_dynamics
 							and height * control.ratio or width_for_dynamics * ((control.scale * control.ratio) / dynamic_units))
-							+ (c ~= #self.layout and spacing or 0)
+							+ sp
 					end
 					section_widths[section] = section_widths[section] + w
 				end
@@ -406,12 +465,8 @@ function Controls:update_dimensions()
 		end
 		local left_w, middle_w = section_widths[1], section_widths[2]
 		local total_space = empty_space_width - width_for_gaps
-		-- For absolute centering: space1 + left_w + middle_w/2 = available_width/2
-		local space1 = (available_width - middle_w) / 2 - left_w + spacing / 2
+		local space1 = (inner_avail - middle_w) / 2 - left_w
 		local space2 = total_space - space1
-		-- Clamp: both spaces must be non-negative. If one side would go negative,
-		-- transfer the deficit to the other side so space1 + space2 == total_space
-		-- is preserved whenever that's still possible (i.e. total_space >= 0).
 		if space1 < 0 then
 			space2 = space2 + space1
 			space1 = 0
@@ -427,34 +482,90 @@ function Controls:update_dimensions()
 		for i = 1, spaces do space_widths[i] = individual_space_width end
 	end
 
+	local center_y = self.ay + size / 2
 	local space_index = 0
+	local active_group = nil
 	for c, control in ipairs(self.layout) do
 		if not control.hide then
 			local sizing, element, scale, ratio = control.sizing, control.element, control.scale, control.ratio
 			local width, height = 0, 0
 
 			if sizing == 'space' then
+				active_group = nil
 				space_index = space_index + 1
 				width = space_widths[space_index] or 0
 			elseif sizing == 'gap' then
+				active_group = nil
 				if width_for_gaps > 0 then width = width_for_gaps * (ratio / gaps) end
 			elseif sizing == 'static' then
 				height = size * scale
 				width = height * ratio
 			elseif sizing == 'dynamic' then
+				active_group = nil
 				height = size * scale
 				width = max_dynamics_width < width_for_dynamics
 					and height * ratio or width_for_dynamics * ((scale * ratio) / dynamic_units)
 			end
 
-			local bx = current_x + width
-			if element then element:set_coordinates(round(current_x), round(self.by - height), bx, self.by) end
-			current_x = element and bx + spacing or bx
+			local ex_ax = round(current_x)
+			local ex_bx = round(current_x + width)
+			local ex_ay = round(center_y - height / 2)
+			local ex_by = round(center_y + height / 2)
+			if element then
+				element:set_coordinates(ex_ax, ex_ay, ex_bx, ex_by)
+				if element.pill_style == 'grouped' then
+					if not active_group then
+						active_group = {
+							ax = ex_ax - pill_pad_x,
+							ay = ex_ay,
+							bx = ex_bx + pill_pad_x,
+							by = ex_by,
+						}
+						self.pill_groups[#self.pill_groups + 1] = active_group
+					else
+						active_group.bx = ex_bx + pill_pad_x
+						active_group.ay = math.min(active_group.ay, ex_ay)
+						active_group.by = math.max(active_group.by, ex_by)
+					end
+				else
+					active_group = nil
+				end
+			end
+			current_x = element and (current_x + width + spacing_after(c)) or (current_x + width)
 		end
 	end
 
+	Elements:maybe('timeline', 'update_dimensions')
 	Elements:update_proximities()
 	request_render()
+end
+
+function Controls:render()
+	if not self.pill_groups or #self.pill_groups == 0 then return end
+	local raw_vis = self:get_visibility()
+	local dock = uosc_get_dock_spring(raw_vis)
+	local s = dock.val
+	local visibility = clamp(0, s * 1.45, 1)
+	if visibility <= 0.005 then return end
+
+	local ass = assdraw.ass_new()
+	-- Juicy in-place radial spring pop for Ryoku frosted-glass pills (smooth squircle corners, ultra-clean rim)
+	local appear = (s - 1) * 5.5 * state.scale
+	for _, g in ipairs(self.pill_groups) do
+		local h = g.by - g.ay
+		local r = round(h * 0.34)
+		if s >= 0.55 then
+			add_blur_rect(g.ax, g.ay, g.bx, g.by, r, visibility)
+		end
+		ass:rect(g.ax - appear, g.ay - appear, g.bx + appear, g.by + appear, {
+			color = bg,
+			radius = clamp(6, round(r + appear * 0.4), math.floor((h + appear * 2) / 2)),
+			border = 1,
+			border_color = config.color.window_border,
+			opacity = {primary = visibility * math.min(0.76, config.opacity.controls), border = visibility * 0.18},
+		})
+	end
+	return ass
 end
 
 function Controls:on_dispositions() self:reflow() end

@@ -65,6 +65,16 @@ end
 
 -- [v2.2] ADVANCED SHADER DETECTION (Updated for Fidelity restoration chains)
 local function get_active_shader()
+    local vf = mp.get_property("vf") or ""
+    if vf:find("trt%-upscale") or vf:find("mpv%-trt%-vpy") then
+        if vf:find("animejanai%-hd%-perf") then return "TensorRT (AnimeJaNai HD V3.1 Perf)" end
+        if vf:find("animejanai%-hd%-bal") then return "TensorRT (AnimeJaNai HD V3.1 Bal)" end
+        if vf:find("animejanai%-sd%-compact") then return "TensorRT (AnimeJaNai SD Compact)" end
+        if vf:find("anisd%-span") then return "TensorRT (AniSD SPAN)" end
+        if vf:find("anisd%-realplksr") then return "TensorRT (AniSD RealPLKSR)" end
+        if vf:find("artcnn%-r8f64") then return "TensorRT (ArtCNN R8F64)" end
+        return "TensorRT (VapourSynth)"
+    end
     local shaders = mp.get_property("glsl-shaders") or ""
     if shaders == "" then return "Native (Lanczos/Spline)" end
 
@@ -109,6 +119,8 @@ local function get_active_shader()
     -- Anime4K Performance / ArtCNN detection.
     if shader_has(shaders, "Ani4Kv2") then return "Anime4K (ArtCNN Ani4Kv2)" end
     if shader_has(shaders, "AniSD") then return "Anime4K (ArtCNN AniSD)" end
+    if shader_has(shaders, "ArtCNN_C4F32_DN") then return "Anime4K (ArtCNN C4F32 DN)" end
+    if shader_has(shaders, "ArtCNN_C4F32") then return "Anime4K (ArtCNN C4F32)" end
     if shader_has(shaders, "Anime4K-Ultra") then return "Anime4K (Ultra)" end
     if shader_has(shaders, "Anime4K") then
         return restoration_only and "Anime4K (Restoration Only)" or "Anime4K (Performance)"

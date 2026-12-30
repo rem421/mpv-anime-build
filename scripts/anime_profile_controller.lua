@@ -141,6 +141,76 @@ local skip_intro_enabled = true
 local history_enabled = true -- [v4.5] History State
 local line_thinner_enabled = true -- [v4.5] Line Thinner State
 local track_selector_enabled = true -- [v4.7] Track Selector AUTO/DISABLED
+local slim_shaders_enabled = true -- [Custom] Strip heavy KrigBilateral/SSimSuperRes/SSimDownscaler for cooler GPU
+local ui_blur_enabled = true -- [Custom] Frosted glass backdrop blur behind uosc UI tiles
+local film_grain_mode = "subtle" -- [Custom] Post-upscale filmic grain: "off" | "subtle" | "medium" | "strong"
+local FILM_GRAIN_PRESETS = {
+    off    = { label = "OFF",    strength = 0.0,   next = "subtle" },
+    subtle = { label = "Subtle", strength = 0.032, next = "medium" },
+    medium = { label = "Medium", strength = 0.055, next = "strong" },
+    strong = { label = "Strong", strength = 0.090, next = "off"    },
+}
+
+local function apply_film_grain_opt()
+    local preset = FILM_GRAIN_PRESETS[film_grain_mode] or FILM_GRAIN_PRESETS.off
+    local opts = mp.get_property_native("glsl-shader-opts") or {}
+    opts["film_grain_strength"] = tostring(preset.strength)
+    mp.set_property_native("glsl-shader-opts", opts)
+end
+
+-------------------------------------------------
+-- TENSORRT AI UPSCALER (VapourSynth + vs-mlrt)
+-------------------------------------------------
+local TRT_VPY_DIR = os.getenv("MPV_TRT_VPY_DIR")
+local TRT_AVAILABLE = (TRT_VPY_DIR ~= nil and TRT_VPY_DIR ~= "")
+local TRT_CACHE_ROOT = os.getenv("XDG_CACHE_HOME") or ((os.getenv("HOME") or "") .. "/.cache")
+local TRT_ENGINE_DIR = TRT_CACHE_ROOT .. "/mpv-trt/engines"
+local TRT_FILTER_LABEL = "trt-upscale"
+
+local TRT_PRESETS = {
+    { id = "animejanai-hd-perf",    key = "Alt+1", title = "AnimeJaNai HD V3.1 SPANF3 (Perf)", short = "AnimeJaNai HD V3.1 Perf", hint = "1080p→4K fast",     onnx = "animejanai-hd-v3.1-perf-spanf3.onnx" },
+    { id = "animejanai-hd-bal",     key = "Alt+2", title = "AnimeJaNai HD V3.1 SPANF3 (Bal)",  short = "AnimeJaNai HD V3.1 Bal",  hint = "720p/1080p HQ",     onnx = "animejanai-hd-v3.1-bal-spanf3.onnx" },
+    { id = "animejanai-sd-compact", key = "Alt+3", title = "AnimeJaNai SD Compact",            short = "AnimeJaNai SD Compact",   hint = "480p fast",         onnx = "animejanai-sd-compact.onnx" },
+    { id = "anisd-span",            key = "Alt+4", title = "AniSD SPAN (Anti-Compression)",    short = "AniSD SPAN",              hint = "480p balanced",     onnx = "anisd-span.onnx" },
+    { id = "anisd-realplksr",       key = "Alt+5", title = "AniSD RealPLKSR (Max Detail)",     short = "AniSD RealPLKSR",         hint = "480p best lines",   onnx = "anisd-realplksr.onnx" },
+    { id = "artcnn-r8f64",          key = "Alt+6", title = "ArtCNN R8F64 (ResNet Luma)",       short = "ArtCNN R8F64",            hint = "2x ultra-faithful", onnx = "artcnn-r8f64.onnx" },
+}
+
+local trt_active_preset = nil
+local trt_saved_hwdec = nil
+local trt_internal_shader_clear = false
+
+local function trt_find_preset(preset_id)
+    for _, p in ipairs(TRT_PRESETS) do
+        if p.id == preset_id then return p end
+    end
+    return nil
+end
+
+local function trt_has_cached_engine(onnx_name)
+    local files = utils.readdir(TRT_ENGINE_DIR, "files")
+    if not files then return false end
+    local w = mp.get_property_number("video-params/w")
+    local h = mp.get_property_number("video-params/h")
+    local shape_tag = (w and h) and string.format("%dx%d", w + ((4 - (w % 4)) % 4), h + ((4 - (h % 4)) % 4)) or nil
+    for _, f in ipairs(files) do
+        if f:find(onnx_name, 1, true) and f:sub(-7) == ".engine" then
+            if not shape_tag or f:find(shape_tag, 1, true) then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+local function trt_disable_filter_only()
+    mp.commandv("no-osd", "vf", "remove", "@" .. TRT_FILTER_LABEL)
+    if trt_saved_hwdec ~= nil then
+        mp.set_property("hwdec", trt_saved_hwdec)
+        trt_saved_hwdec = nil
+    end
+    trt_active_preset = nil
+end
 
 -------------------------------------------------
 -- COLORS (BGR Hex)
@@ -227,6 +297,9 @@ local function sync_state()
         history_enabled = history_enabled, -- [v4.5] History Sync
         line_thinner_enabled = line_thinner_enabled, -- [v4.5] Line Thinner Sync
         track_selector_enabled = track_selector_enabled, -- [v4.7] Track Selector Sync
+        slim_shaders_enabled = slim_shaders_enabled, -- [Custom] Slim Shader Chain Sync
+        ui_blur_enabled = ui_blur_enabled, -- [Custom] UI Backdrop Blur Sync
+        film_grain_mode = film_grain_mode, -- [Custom] Post-Upscale Film Grain Sync
         
         -- Live Action Logic
         sd_texture = (sd_mode == "texture"),
@@ -244,6 +317,14 @@ local function sync_state()
         a4k_mode_ca = (a4k_m == "CA"),
 		a4k_mode_ani4kv2 = (a4k_m == "Ani4Kv2"),
 		a4k_mode_anisd  = (a4k_m == "AniSD"),
+		a4k_mode_artcnn_dn = (a4k_m == "ArtCNN_DN"),
+		a4k_mode_artcnn    = (a4k_m == "ArtCNN"),
+
+        -- TensorRT AI (VapourSynth + vs-mlrt) State
+        trt_available = TRT_AVAILABLE,
+        trt_active = (trt_active_preset ~= nil),
+        trt_preset = trt_active_preset or "",
+        trt_preset_short = (trt_active_preset and trt_find_preset(trt_active_preset) and trt_find_preset(trt_active_preset).short) or "OFF",
         
 		-- [v2.2] Selection Sync (Tells Main.lua what to checkmark)
         current_res_label = get_resolution_mode(),
@@ -308,6 +389,14 @@ local function profile_message()
         part2 = C.YELLOW .. "{\\b1}Profile:{\\b0} " .. C.GREEN .. "⚡Power Saving Mode (ECO)"
         return part1 .. sep .. part2
     end
+
+    -- 2b. Check TensorRT AI Upscaler
+    if trt_active_preset then
+        local trt_p = trt_find_preset(trt_active_preset)
+        local label = trt_p and trt_p.title or trt_active_preset
+        part2 = C.YELLOW .. "{\\b1}TensorRT:{\\b0} " .. C.CYAN .. label
+        return part1 .. sep .. part2
+    end
     
 	-- Define the Sharpen Icon logic
     -- Icon shows IF enabled AND (Not in Anime Mode OR using Fidelity/FSRCNNX)
@@ -370,7 +459,7 @@ local function load_anime_mode()
         if sd_o then sd_manual_override = (sd_o == "true") end
         local hd_o = l:match("hd_override=(%S+)")
         if hd_o then hd_manual_override = (hd_o == "true") end
-        local se = l:match("shaders_enabled=(%S+)")
+        local se = l:match("^shaders_enabled=(%S+)")
         if se then shaders_master_switch = (se == "true") end
 		local shp = l:match("sharpen_enabled=(%S+)")
 		if shp then sharpen_enabled = (shp == "true") end
@@ -404,6 +493,12 @@ local function load_anime_mode()
         if lt then line_thinner_enabled = (lt == "true") end -- [v4.5] Line Thinner Load
         local ts = l:match("track_selector_enabled=(%S+)") -- [v4.7] Track Selector Check
         if ts then track_selector_enabled = (ts == "true") end -- [v4.7] Track Selector Load
+        local ss = l:match("^slim_chain_enabled=(%S+)")
+        if ss then slim_shaders_enabled = (ss == "true") end
+        local ub = l:match("^ui_blur_enabled=(%S+)")
+        if ub then ui_blur_enabled = (ub == "true") end
+        local fg = l:match("^film_grain_mode=(%S+)")
+        if fg and FILM_GRAIN_PRESETS[fg] then film_grain_mode = fg end
 		
     end
     f:close()
@@ -446,6 +541,9 @@ local function save_anime_mode()
         f:write("history_enabled=" .. tostring(history_enabled) .. "\n") -- [v4.5] History Save
         f:write("line_thinner_enabled=" .. tostring(line_thinner_enabled) .. "\n") -- [v4.5] Line Thinner Save
         f:write("track_selector_enabled=" .. tostring(track_selector_enabled) .. "\n") -- [v4.7] Track Selector Save
+        f:write("slim_chain_enabled=" .. tostring(slim_shaders_enabled) .. "\n")
+        f:write("ui_blur_enabled=" .. tostring(ui_blur_enabled) .. "\n")
+        f:write("film_grain_mode=" .. film_grain_mode .. "\n")
 		
         f:close() 
     end
@@ -520,6 +618,12 @@ end
 -------------------------------------------------
 
 local function apply_shader_chain(chain)
+    -- If user switches back to any GLSL upscaler, cleanly disable active TensorRT filter
+    local has_new_chain = (type(chain) == "table" and #chain > 0) or (type(chain) == "string" and chain ~= "")
+    if not trt_internal_shader_clear and trt_active_preset ~= nil and has_new_chain then
+        trt_disable_filter_only()
+    end
+
     -- Preserve HDR Toys shaders if they are currently active
     local current_shaders = mp.get_property_native("glsl-shaders") or {}
     local hdr_shaders = {}
@@ -532,12 +636,14 @@ local function apply_shader_chain(chain)
     local new_chain = {}
     if type(chain) == "table" then
         for _, s in ipairs(chain) do
-            table.insert(new_chain, s)
+            if not s:find("uosc%-backdrop%-blur", 1, false) and not s:find("film%-grain", 1, false) then
+                table.insert(new_chain, s)
+            end
         end
     elseif chain and chain ~= "" then
         for shader_path in string.gmatch(chain, "([^;,]+)") do
             shader_path = shader_path:match("^%s*(.-)%s*$")
-            if shader_path and shader_path ~= "" then
+            if shader_path and shader_path ~= "" and not shader_path:find("uosc%-backdrop%-blur", 1, false) and not shader_path:find("film%-grain", 1, false) then
                 table.insert(new_chain, shader_path)
             end
         end
@@ -546,6 +652,17 @@ local function apply_shader_chain(chain)
     -- Append HDR Toys shaders to the end if they were present
     for _, s in ipairs(hdr_shaders) do
         table.insert(new_chain, s)
+    end
+
+    -- Append post-upscale filmic grain (OUTPUT hook, after upscalers/sharpeners, before UI blur)
+    if shaders_master_switch and film_grain_mode ~= "off" then
+        apply_film_grain_opt()
+        table.insert(new_chain, "~~/shaders/film-grain.glsl")
+    end
+
+    -- Append uosc frosted-glass backdrop blur last (OUTPUT hook, 0% GPU when UI hidden)
+    if ui_blur_enabled then
+        table.insert(new_chain, "~~/shaders/uosc-backdrop-blur.glsl")
     end
 
     -- Apply all in one atomic call to prevent flickering, observer loops, and race conditions
@@ -598,6 +715,9 @@ local function finalize_shader_chain(chain)
             if not line_thinner_enabled and shader_path:find("Anime%-Line%-Thinner") then
                 keep = false
             end
+            if slim_shaders_enabled and (shader_path:find("KrigBilateral") or shader_path:find("SSimSuperRes") or shader_path:find("SSimDownscaler")) then
+                keep = false
+            end
             if keep then table.insert(filtered, shader_path) end
         end
         return filtered
@@ -612,6 +732,12 @@ local function finalize_shader_chain(chain)
     if not line_thinner_enabled then
         chain = chain:gsub("[^;]*Anime%-Line%-Thinner[^;]*%.glsl;?", "")
         chain = chain:gsub(";+$", "") -- Clean up any accidental trailing semicolons
+    end
+    if slim_shaders_enabled then
+        chain = chain:gsub("[^;]*KrigBilateral%.glsl;?", "")
+        chain = chain:gsub("[^;]*SSimSuperRes%.glsl;?", "")
+        chain = chain:gsub("[^;]*SSimDownscaler%.glsl;?", "")
+        chain = chain:gsub(";+", ";"):gsub("^;", ""):gsub(";$", "")
     end
     return chain
 end
@@ -634,6 +760,8 @@ local A4K = {
         CA="~~/shaders/Anime4K_Clamp_Highlights.glsl;~~/shaders/Anime4K_Upscale_Denoise_CNN_x2_L.glsl;~~/shaders/Anime4K_AutoDownscalePre_x2.glsl;~~/shaders/Anime4K_AutoDownscalePre_x4.glsl;~~/shaders/Anime4K_Restore_CNN_L.glsl;~~/shaders/Anime4K_Upscale_CNN_x2_L.glsl",
 		Ani4Kv2="~~/shaders/Ani4Kv2_ArtCNN_C4F32_i2.glsl",
 		AniSD="~~/shaders/AniSD_ArtCNN_C4F32_i4.glsl",
+		ArtCNN_DN="~~/shaders/ArtCNN_C4F32_DN.glsl",
+		ArtCNN="~~/shaders/ArtCNN_C4F32.glsl",
 	},
     hq = {
         A="~~/shaders/Anime4K_Clamp_Highlights.glsl;~~/shaders/Anime4K_Restore_CNN_VL.glsl;~~/shaders/Anime4K_Upscale_CNN_x2_VL.glsl;~~/shaders/Anime4K_AutoDownscalePre_x2.glsl;~~/shaders/Anime4K_AutoDownscalePre_x4.glsl;~~/shaders/Anime4K_Upscale_CNN_x2_M.glsl",
@@ -644,6 +772,8 @@ local A4K = {
         CA="~~/shaders/Anime4K_Clamp_Highlights.glsl;~~/shaders/Anime4K_Upscale_Denoise_CNN_x2_VL.glsl;~~/shaders/Anime4K_AutoDownscalePre_x2.glsl;~~/shaders/Anime4K_AutoDownscalePre_x4.glsl;~~/shaders/Anime4K_Restore_CNN_M.glsl;~~/shaders/Anime4K_Upscale_CNN_x2_M.glsl",
 		Ani4Kv2="~~/shaders/Ani4Kv2_ArtCNN_C4F32_i2.glsl",
 		AniSD="~~/shaders/AniSD_ArtCNN_C4F32_i4.glsl",
+		ArtCNN_DN="~~/shaders/ArtCNN_C4F32_DN.glsl",
+		ArtCNN="~~/shaders/ArtCNN_C4F32.glsl",
 	},
 	ultra = {
         A  = "~~/shaders/Anime4K-Ultra.glsl",
@@ -654,6 +784,8 @@ local A4K = {
         CA = "~~/shaders/Anime4K-Ultra_DbH_Sharp.glsl",
         Ani4Kv2 = "~~/shaders/Ani4Kv2_ArtCNN_C4F32_i2.glsl",
         AniSD   = "~~/shaders/AniSD_ArtCNN_C4F32_i4.glsl",
+        ArtCNN_DN = "~~/shaders/ArtCNN_C4F32_DN.glsl",
+        ArtCNN    = "~~/shaders/ArtCNN_C4F32.glsl",
     }
 }
 
@@ -905,8 +1037,8 @@ local function evaluate()
     if not is_anime then apply_fsrcnnx() end
 
     -- 7. [POST-PROCESS TOGGLE]
-    -- If sharpening is disabled, strip it from the chain we just built
-    if not sharpen_enabled then
+    -- If sharpening is disabled, slim chain is enabled, or post shaders are active, finalize the chain
+    if not sharpen_enabled or slim_shaders_enabled or film_grain_mode ~= "off" or ui_blur_enabled then
         local current_shaders = mp.get_property_native("glsl-shaders") or {}
         if #current_shaders > 0 then
             apply_shader_chain(finalize_shader_chain(current_shaders))
@@ -966,6 +1098,8 @@ local function get_anime_menu_json()
     local s_m_ca = (a4k_m == "CA")
 	local s_m_ani4kv2 = (a4k_m == "Ani4Kv2")
 	local s_m_anisd  = (a4k_m == "AniSD")
+	local s_m_artcnn_dn = (a4k_m == "ArtCNN_DN")
+	local s_m_artcnn    = (a4k_m == "ArtCNN")
     
     -- Audio/HDR States
     local af = mp.get_property("af") or ""
@@ -1037,6 +1171,8 @@ local function get_anime_menu_json()
             items = {
                 { title = "Mode Ani4Kv2 (ArtCNN)", value = "script-message anime4k-mode Ani4Kv2", active = s_m_ani4kv2 },
                 { title = "Mode AniSD (ArtCNN)", value = "script-message anime4k-mode AniSD", active = s_m_anisd },
+                { title = "Mode ArtCNN C4F32 DN (Denoise)", value = "script-message anime4k-mode ArtCNN_DN", active = s_m_artcnn_dn },
+                { title = "Mode ArtCNN C4F32 (Clean)", value = "script-message anime4k-mode ArtCNN", active = s_m_artcnn },
                 { title = label_a,  value = "script-message anime4k-mode A", active = s_m_a },
                 { title = label_b,  value = "script-message anime4k-mode B", active = s_m_b },
                 { title = label_c,  value = "script-message anime4k-mode C", active = s_m_c },
@@ -1045,6 +1181,33 @@ local function get_anime_menu_json()
                 { title = label_ca, value = "script-message anime4k-mode CA", active = s_m_ca },
             }
         },
+        (function()
+            local trt_items = {
+                {
+                    title = "OFF (Powrót do GLSL)",
+                    hint = "Alt+0",
+                    value = "script-message trt-upscale-off",
+                    active = (trt_active_preset == nil),
+                },
+            }
+            for _, p in ipairs(TRT_PRESETS) do
+                local badge = (TRT_AVAILABLE and trt_has_cached_engine(p.onnx)) and " [cached]" or ""
+                table.insert(trt_items, {
+                    title = p.title .. badge,
+                    hint = p.key .. " • " .. p.hint,
+                    value = "script-message trt-upscale-set " .. p.id,
+                    active = (trt_active_preset == p.id),
+                })
+            end
+            local active_p = trt_active_preset and trt_find_preset(trt_active_preset) or nil
+            return {
+                title = "TensorRT AI (VapourSynth)",
+                icon = 'memory',
+                muted = not TRT_AVAILABLE,
+                hint = (not TRT_AVAILABLE) and "Runtime unavailable" or (active_p and active_p.short or "OFF"),
+                items = trt_items,
+            }
+        end)(),
         {
             title = "Fidelity & Restoration",
             icon = 'brush',
@@ -1092,6 +1255,29 @@ local function get_anime_menu_json()
                     active = line_thinner_enabled,
                     -- Locks visually if not in Anime Mode or Fidelity Mode
                     muted = not (is_anime_context and user_anime_fidelity[get_resolution_mode()])
+                },
+
+                {
+                    title = "Slim Shader Chain (Cool GPU): " .. (slim_shaders_enabled and "ON" or "OFF"),
+                    value = "script-message toggle-slim-shaders",
+                    active = slim_shaders_enabled,
+                    muted = not shaders_master_switch,
+                    hint = not shaders_master_switch and "Locked (Master OFF)" or "Skips Krig/SSim"
+                },
+
+                {
+                    title = "Film Grain: " .. ((FILM_GRAIN_PRESETS[film_grain_mode] or FILM_GRAIN_PRESETS.off).label),
+                    value = "script-message cycle-film-grain",
+                    active = (film_grain_mode ~= "off"),
+                    muted = not shaders_master_switch,
+                    hint = not shaders_master_switch and "Locked (Master OFF)" or "Post-Upscale"
+                },
+
+                {
+                    title = "UI Backdrop Blur: " .. (ui_blur_enabled and "ON" or "OFF"),
+                    value = "script-message toggle-ui-blur",
+                    active = ui_blur_enabled,
+                    hint = "Frosted Glass"
                 },
                 
                 -- [v2.2] FSRCNNX Swapper (Controller Version)
@@ -1390,6 +1576,58 @@ mp.register_script_message("toggle-line-thinner", function()
     update_uosc_menu()
 
     evaluate()
+end)
+
+mp.register_script_message("toggle-slim-shaders", function()
+    if not shaders_master_switch then
+        show_temp_osd(C.RED .. "Locked: " .. C.WHITE .. "Shaders are OFF", 2)
+        return
+    end
+    slim_shaders_enabled = not slim_shaders_enabled
+    save_anime_mode()
+    show_temp_osd("Slim Shader Chain (Cool GPU): " .. (slim_shaders_enabled and "ON" or "OFF"), 2)
+    sync_state()
+    update_uosc_menu()
+
+    current_profile = ""
+    evaluate()
+end)
+
+mp.register_script_message("toggle-ui-blur", function()
+    ui_blur_enabled = not ui_blur_enabled
+    save_anime_mode()
+    show_temp_osd("UI Backdrop Blur: " .. (ui_blur_enabled and "ON" or "OFF"), 2)
+    sync_state()
+    update_uosc_menu()
+
+    local current_shaders = mp.get_property_native("glsl-shaders") or {}
+    apply_shader_chain(current_shaders)
+end)
+
+local function set_film_grain_mode(mode)
+    if not shaders_master_switch then
+        show_temp_osd(C.RED .. "Locked: " .. C.WHITE .. "Shaders are OFF", 2)
+        return
+    end
+    if not FILM_GRAIN_PRESETS[mode] then return end
+    film_grain_mode = mode
+    save_anime_mode()
+    local preset = FILM_GRAIN_PRESETS[film_grain_mode]
+    show_temp_osd("Film Grain: " .. preset.label, 2)
+    sync_state()
+    update_uosc_menu()
+
+    local current_shaders = mp.get_property_native("glsl-shaders") or {}
+    apply_shader_chain(current_shaders)
+end
+
+mp.register_script_message("cycle-film-grain", function()
+    local cur = FILM_GRAIN_PRESETS[film_grain_mode] or FILM_GRAIN_PRESETS.off
+    set_film_grain_mode(cur.next)
+end)
+
+mp.register_script_message("set-film-grain", function(mode)
+    set_film_grain_mode(mode)
 end)
 
 mp.observe_property("af", "string", sync_state)
@@ -1816,6 +2054,71 @@ mp.register_script_message("cycle-album-art", function()
     mp.set_property("vid", video_tracks[next_idx])
     show_temp_osd("🖼️ Album Art (" .. next_idx .. "/" .. #video_tracks .. ")", 2)
     display_audio_metadata()
+end)
+
+-------------------------------------------------
+-- TENSORRT AI MESSAGE HANDLERS
+-------------------------------------------------
+mp.register_script_message("trt-upscale-set", function(preset_id)
+    if external_power_active then
+        show_temp_osd(C.RED .. "Locked: " .. C.WHITE .. "Power Saving Mode Active", 2)
+        return
+    end
+    if not TRT_AVAILABLE then
+        show_temp_osd(C.RED .. "TensorRT niedostępne: " .. C.WHITE .. "uruchom rebuild (NixOS mpv-trt)", 3)
+        return
+    end
+    local chosen = trt_find_preset(preset_id)
+    if not chosen then return end
+
+    if trt_active_preset == nil then
+        trt_saved_hwdec = mp.get_property("hwdec") or "auto"
+    end
+
+    -- VapourSynth wymaga copy-back hwdec; czyścimy GLSL upscalery zachowując film-grain i uosc-backdrop-blur
+    mp.set_property("hwdec", "auto-copy")
+    trt_internal_shader_clear = true
+    apply_shader_chain("")
+    trt_internal_shader_clear = false
+
+    mp.commandv("no-osd", "vf", "remove", "@" .. TRT_FILTER_LABEL)
+
+    local cached = trt_has_cached_engine(chosen.onnx)
+    if cached then
+        show_temp_osd(C.YELLOW .. "{\\b1}TensorRT:{\\b0} " .. C.CYAN .. chosen.title .. C.WHITE .. " (cached)", 2.5)
+    else
+        show_temp_osd(C.YELLOW .. "{\\b1}TensorRT:{\\b0} " .. C.CYAN .. chosen.title .. "\\N" .. C.WHITE .. "Budowanie silnika dla tej rozdzielczości (jednorazowo ~10-40s)...", 6)
+    end
+
+    local vpy_path = TRT_VPY_DIR .. "/" .. chosen.id .. ".vpy"
+    local filter_spec = string.format("@%s:vapoursynth=file=%s:buffered-frames=4:concurrent-frames=2", TRT_FILTER_LABEL, vpy_path)
+    mp.commandv("no-osd", "vf", "add", filter_spec)
+    trt_active_preset = chosen.id
+    sync_state()
+    update_uosc_menu()
+end)
+
+mp.register_script_message("trt-upscale-off", function()
+    if trt_active_preset == nil then
+        show_temp_osd(C.YELLOW .. "TensorRT: " .. C.WHITE .. "already OFF", 1.5)
+        return
+    end
+    trt_disable_filter_only()
+    evaluate()
+    sync_state()
+    update_uosc_menu()
+    show_temp_osd(C.YELLOW .. "{\\b1}TensorRT:{\\b0} " .. C.WHITE .. "OFF (przywrócono GLSL)", 2)
+end)
+
+mp.register_event("file-loaded", function()
+    if trt_active_preset ~= nil then
+        local vf = mp.get_property("vf") or ""
+        if not vf:find(TRT_FILTER_LABEL, 1, true) then
+            trt_disable_filter_only()
+            sync_state()
+            update_uosc_menu()
+        end
+    end
 end)
 
 load_hdr_mode()

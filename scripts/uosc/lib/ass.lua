@@ -38,7 +38,7 @@ end
 ---@param opts? {color?: string; border?: number; border_color?: string; opacity?: number; clip?: string; align?: number}
 function ass_mt:icon(x, y, size, name, opts)
 	opts = opts or {}
-	opts.font, opts.size, opts.bold = 'MaterialIconsRound-Regular', size, false
+	opts.font, opts.size, opts.bold = 'Material Symbols Rounded', size, false
 	self:txt(x, y, opts.align or 5, name, opts)
 end
 
@@ -89,15 +89,15 @@ end
 function ass_mt:tooltip(element, value, opts)
 	if value == '' then return end
 	opts = opts or {}
-	opts.size = opts.size or round(16 * state.scale)
+	opts.size = opts.size or round(15 * state.scale * options.font_scale)
 	opts.border = options.text_border * state.scale
 	opts.border_color = opts.invert_colors and fg or bg
-	opts.margin = opts.margin or round(10 * state.scale)
+	opts.margin = opts.margin or round(8 * state.scale)
 	opts.lines = opts.lines or 1
 	opts.color = opts.invert_colors and bg or fg
-	local offset = opts.offset or 2
-	local padding_y = round(opts.size / 6)
-	local padding_x = round(opts.size / 3)
+	local offset = opts.offset or 4
+	local padding_y = round(opts.size / 4)
+	local padding_x = round(opts.size / 1.8)
 	local width = (opts.width_overwrite or text_width(value, opts)) + padding_x * 2
 	local height = opts.size * opts.lines + 2 * padding_y
 	local width_half, height_half = width / 2, height / 2
@@ -129,9 +129,14 @@ function ass_mt:tooltip(element, value, opts)
 	end
 
 	-- Draw
+	local tip_op = opts.opacity or 1
 	local ax, ay, bx, by = round(x - width_half), round(y - height_half), round(x + width_half), round(y + height_half)
 	self:rect(ax, ay, bx, by, {
-		color = opts.invert_colors and fg or bg, opacity = config.opacity.tooltip, radius = state.radius
+		color = opts.invert_colors and fg or bg,
+		radius = state.radius,
+		border = 1,
+		border_color = config.color.window_border,
+		opacity = {primary = config.opacity.tooltip * tip_op, border = 0.45 * tip_op},
 	})
 	local func = opts.timestamp and self.timestamp or self.txt
 	func(self, x, y, 5, tostring(value), opts)
